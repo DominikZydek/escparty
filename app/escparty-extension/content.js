@@ -7,16 +7,35 @@ window.addEventListener("message", (event) => {
   }
 
   if (event.data.type === "FETCH_LASTFM_IMAGES") {
+    const requestId = event.data.requestId;
     chrome.runtime.sendMessage(
       { action: "fetchImages", artist: event.data.artist },
       (response) => {
-        window.postMessage({
-          type: "FETCH_LASTFM_IMAGES_RESULT",
-          artist: event.data.artist,
-          images: response.images,
-          success: response.success
-        }, "*");
-      }
+        if (chrome.runtime.lastError || !response) {
+          window.postMessage(
+            {
+              type: "FETCH_LASTFM_IMAGES_RESULT",
+              requestId,
+              artist: event.data.artist,
+              images: ["/fallback-postcard.png"],
+              success: false,
+            },
+            "*",
+          );
+          return;
+        }
+
+        window.postMessage(
+          {
+            type: "FETCH_LASTFM_IMAGES_RESULT",
+            requestId,
+            artist: event.data.artist,
+            images: response.images ?? ["/fallback-postcard.png"],
+            success: Boolean(response.success),
+          },
+          "*",
+        );
+      },
     );
   }
 });

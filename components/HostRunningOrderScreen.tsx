@@ -47,12 +47,12 @@ export default function HostRunningOrderScreen({ roomCode, entries }: HostRunnin
   };
 
   const handleConfirmAndStart = async () => {
-    if (!isComplete) return;
+    if (!isComplete || isSaving || entries.length === 0) return;
     setIsSaving(true);
     try {
       const orderedIds = drawnEntries.map((e) => e.id);
       await saveRunningOrderAndStart(roomCode, orderedIds);
-      router.refresh(); 
+      router.refresh();
     } catch (error) {
       console.error("Failed to save order", error);
       setIsSaving(false);

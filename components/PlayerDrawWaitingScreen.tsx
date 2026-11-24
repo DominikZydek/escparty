@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect } from "react";
-import Pusher from "pusher-js";
 import { useRouter } from "next/navigation";
+import { acquireChannel } from "@/lib/pusher-client";
+import { useRoomSync } from "@/lib/useRoomSync";
 
 export default function PlayerDrawWaitingScreen({
   roomCode,
@@ -11,21 +12,33 @@ export default function PlayerDrawWaitingScreen({
 }) {
   const router = useRouter();
 
-  useEffect(() => {
-    const pusher = new Pusher(process.env.NEXT_PUBLIC_PUSHER_KEY!, {
-      cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER!,
-    });
-    const channel = pusher.subscribe(`room-${roomCode}`);
+  useRoomSync({
+    roomCode,
+    expectedStatus: "RUNNING_ORDER",
+  });
 
-    channel.bind("room-updated", (data: { status: string }) => {
-      if (data.status === "WATCHING") {
+  useEffect(() => {
+    const { channel, release } = acquireChannel(`room-${roomCode}`);
+
+    const handleRoomUpdated = (data: { status: string }) => {
+      if (data.status !== "RUNNING_ORDER") {
         router.refresh();
       }
-    });
+    };
+
+    const handlePhaseJump = () => {
+      router.refresh();
+    };
+
+    channel.bind("room-updated", handleRoomUpdated);
+    channel.bind("voting-started", handlePhaseJump);
+    channel.bind("show-results", handlePhaseJump);
 
     return () => {
-      pusher.unsubscribe(`room-${roomCode}`);
-      pusher.disconnect();
+      channel.unbind("room-updated", handleRoomUpdated);
+      channel.unbind("voting-started", handlePhaseJump);
+      channel.unbind("show-results", handlePhaseJump);
+      release();
     };
   }, [roomCode, router]);
 

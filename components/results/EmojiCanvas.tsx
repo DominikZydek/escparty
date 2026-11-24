@@ -1,8 +1,18 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
-import Pusher from "pusher-js";
 import { getCountryCode } from "@/lib/countries";
+import { acquireChannel } from "@/lib/pusher-client";
+
+interface EmojiParticle {
+  emoji: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  timeAlive: number;
+  lifeSpan: number;
+}
 
 interface EmojiCanvasProps {
   roomCode: string;
@@ -18,11 +28,12 @@ export const EmojiCanvas: React.FC<EmojiCanvasProps> = ({
   winnerCountry,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const particlesRef = useRef<any[]>([]);
+  const particlesRef = useRef<EmojiParticle[]>([]);
   const isAnimatingRef = useRef<boolean>(false);
   const animationFrameRef = useRef<number>(0);
   const lastEmojiTimeRef = useRef<Record<string, number>>({});
   const flagImgRef = useRef<HTMLImageElement | null>(null);
+  const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   useEffect(() => {
     if (winnerCountry) {
@@ -36,18 +47,15 @@ export const EmojiCanvas: React.FC<EmojiCanvasProps> = ({
   }, [winnerCountry]);
 
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive || !isHost) return;
 
-    const pusher = new Pusher(process.env.NEXT_PUBLIC_PUSHER_KEY!, {
-      cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER!,
-      authEndpoint: "/api/pusher/auth",
-    });
-
+    let unmounted = false;
     const privateChannelName = `private-emojis-${roomCode}`;
-    const privateChannel = pusher.subscribe(privateChannelName);
+    const { channel: privateChannel, release } =
+      acquireChannel(privateChannelName);
 
     const startCanvasLoop = () => {
-      if (isAnimatingRef.current) return;
+      if (isAnimatingRef.current || unmounted) return;
       isAnimatingRef.current = true;
 
       const canvas = canvasRef.current;
@@ -64,6 +72,11 @@ export const EmojiCanvas: React.FC<EmojiCanvasProps> = ({
       let lastTime = performance.now();
 
       const animate = (time: number) => {
+        if (unmounted) {
+          isAnimatingRef.current = false;
+          return;
+        }
+
         const dt = time - lastTime;
         lastTime = time;
 
@@ -74,7 +87,7 @@ export const EmojiCanvas: React.FC<EmojiCanvasProps> = ({
         }
 
         ctx.clearRect(0, 0, canvas.width, canvas.height);
-        const activeParticles = [];
+        const activeParticles: EmojiParticle[] = [];
 
         for (const p of particlesRef.current) {
           p.timeAlive += dt;
@@ -111,43 +124,42 @@ export const EmojiCanvas: React.FC<EmojiCanvasProps> = ({
       animationFrameRef.current = requestAnimationFrame(animate);
     };
 
-    if (isHost) {
-      privateChannel.bind(
-        "client-emoji-tapped",
-        (data: { playerId: string; emoji: string }) => {
-          const now = Date.now();
-          const lastTap = lastEmojiTimeRef.current[data.playerId] || 0;
-          if (now - lastTap < 150) return;
-          lastEmojiTimeRef.current[data.playerId] = now;
+    const handleEmojiTapped = (data: { playerId: string; emoji: string }) => {
+      const now = Date.now();
+      const lastTap = lastEmojiTimeRef.current[data.playerId] || 0;
+      if (now - lastTap < 150) return;
+      lastEmojiTimeRef.current[data.playerId] = now;
 
-          const container = document.getElementById(
-            `avatar-container-${data.playerId}`,
-          );
-          const rect = container?.getBoundingClientRect();
-          const startX = rect
-            ? rect.left + rect.width / 2
-            : window.innerWidth / 2;
-          const startY = rect ? rect.top : window.innerHeight - 100;
-
-          const burstCount = Math.floor(Math.random() * 3) + 2;
-
-          for (let i = 0; i < burstCount; i++) {
-            setTimeout(() => {
-              particlesRef.current.push({
-                emoji: data.emoji,
-                x: startX + (Math.random() * 40 - 20),
-                y: startY,
-                vx: (Math.random() - 0.5) * 0.1,
-                vy: -0.3 - Math.random() * 0.2,
-                timeAlive: 0,
-                lifeSpan: 1200 + Math.random() * 600,
-              });
-              if (!isAnimatingRef.current) startCanvasLoop();
-            }, i * 100);
-          }
-        },
+      const container = document.getElementById(
+        `avatar-container-${data.playerId}`,
       );
-    }
+      const rect = container?.getBoundingClientRect();
+      const startX = rect
+        ? rect.left + rect.width / 2
+        : window.innerWidth / 2;
+      const startY = rect ? rect.top : window.innerHeight - 100;
+
+      const burstCount = Math.floor(Math.random() * 3) + 2;
+
+      for (let i = 0; i < burstCount; i++) {
+        const timeoutId = setTimeout(() => {
+          if (unmounted) return;
+          particlesRef.current.push({
+            emoji: data.emoji,
+            x: startX + (Math.random() * 40 - 20),
+            y: startY,
+            vx: (Math.random() - 0.5) * 0.1,
+            vy: -0.3 - Math.random() * 0.2,
+            timeAlive: 0,
+            lifeSpan: 1200 + Math.random() * 600,
+          });
+          if (!isAnimatingRef.current) startCanvasLoop();
+        }, i * 100);
+        timeoutsRef.current.push(timeoutId);
+      }
+    };
+
+    privateChannel.bind("client-emoji-tapped", handleEmojiTapped);
 
     const handleResize = () => {
       if (canvasRef.current) {
@@ -156,16 +168,22 @@ export const EmojiCanvas: React.FC<EmojiCanvasProps> = ({
       }
     };
 
-    if (isHost) {
-      window.addEventListener("resize", handleResize);
-      handleResize();
-    }
+    window.addEventListener("resize", handleResize);
+    handleResize();
 
     return () => {
-      if (isHost) window.removeEventListener("resize", handleResize);
-      if (animationFrameRef.current)
+      unmounted = true;
+      window.removeEventListener("resize", handleResize);
+      if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current);
-      pusher.unsubscribe(privateChannelName);
+      }
+      isAnimatingRef.current = false;
+      for (const id of timeoutsRef.current) {
+        clearTimeout(id);
+      }
+      timeoutsRef.current = [];
+      privateChannel.unbind("client-emoji-tapped", handleEmojiTapped);
+      release();
     };
   }, [isActive, roomCode, isHost]);
 

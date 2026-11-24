@@ -4,7 +4,12 @@ import { PrismaPg } from '@prisma/adapter-pg';
 
 const prismaClientSingleton = () => {
   const connectionString = `${process.env.DATABASE_URL}`;
-  const pool = new Pool({ connectionString });
+  const pool = new Pool({
+    connectionString,
+    max: 5,
+    idleTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 5_000,
+  });
 
   const adapter = new PrismaPg(pool);
 
@@ -17,6 +22,6 @@ declare global {
 
 const prisma = globalThis.prisma ?? prismaClientSingleton();
 
-export default prisma;
+globalThis.prisma = prisma;
 
-if (process.env.NODE_ENV !== 'production') globalThis.prisma = prisma;
+export default prisma;

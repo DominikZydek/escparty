@@ -3,38 +3,49 @@
 import { useEffect, useRef } from "react";
 
 export default function WakeLock() {
-  const wakeLockRef = useRef<any>(null);
+  const wakeLockRef = useRef<WakeLockSentinel | null>(null);
 
   useEffect(() => {
+    let active = true;
+
+    const handleRelease = () => {
+      wakeLockRef.current = null;
+    };
+
     const requestWakeLock = async () => {
-      if ("wakeLock" in navigator) {
-        try {
-          wakeLockRef.current = await (navigator as any).wakeLock.request("screen");
-          console.log("Screen will not lock");
-        } catch (err: any) {
-          console.error(`Wake Lock error: ${err.name}, ${err.message}`);
+      if (!("wakeLock" in navigator) || !navigator.wakeLock || !active) return;
+
+      try {
+        const sentinel = await navigator.wakeLock.request("screen");
+        if (!active) {
+          sentinel.release().catch(() => {});
+          return;
         }
-      } else {
-        console.log("Your browser does not support Wake Lock API");
+        sentinel.addEventListener("release", handleRelease);
+        wakeLockRef.current = sentinel;
+      } catch {
+        // Wake Lock may be rejected on low battery, background tabs, or unsupported browsers.
       }
     };
 
-    requestWakeLock();
+    void requestWakeLock();
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        requestWakeLock();
+      if (document.visibilityState === "visible" && !wakeLockRef.current) {
+        void requestWakeLock();
       }
     };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
+      active = false;
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-      if (wakeLockRef.current) {
-        wakeLockRef.current.release().then(() => {
-          wakeLockRef.current = null;
-        });
+      const current = wakeLockRef.current;
+      if (current) {
+        current.removeEventListener("release", handleRelease);
+        wakeLockRef.current = null;
+        current.release().catch(() => {});
       }
     };
   }, []);

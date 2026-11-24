@@ -131,9 +131,15 @@ const CountryParadeScreen: React.FC<{
 
   const [color1, color2] = getFlagColors(country);
 
-  const flagHoldFrames = Math.floor(fps * 1.5);
-  const fadeStartFrame = durationInFrames - flagHoldFrames;
-  const fadeEndFrame = fadeStartFrame + Math.floor(fps * 0.3);
+  const flagHoldFrames = Math.min(
+    Math.floor(fps * 1.5),
+    Math.max(1, Math.floor(durationInFrames * 0.4)),
+  );
+  const fadeStartFrame = Math.max(0, durationInFrames - flagHoldFrames);
+  const fadeEndFrame = Math.min(
+    durationInFrames,
+    fadeStartFrame + Math.max(1, Math.floor(fps * 0.3)),
+  );
 
   const contentOpacity = interpolate(
     frame,
@@ -157,7 +163,7 @@ const CountryParadeScreen: React.FC<{
 
   const fullFlagScale = interpolate(
     frame,
-    [fadeStartFrame, durationInFrames],
+    [fadeStartFrame, Math.max(fadeStartFrame + 1, durationInFrames)],
     [1.1, 1],
     {
       extrapolateLeft: "clamp",
@@ -171,9 +177,11 @@ const CountryParadeScreen: React.FC<{
   });
 
   const len = images && images.length > 0 ? images.length : 1;
-  const imageDuration = Math.floor(durationInFrames / len);
+  const imageDuration = Math.max(1, Math.floor(durationInFrames / len));
   const getCircularIndex = (i: number, length: number) =>
     ((i % length) + length) % length;
+
+  const hasValidCountryCode = Boolean(countryCode) && countryCode !== "xx";
 
   return (
     <AbsoluteFill>
@@ -187,9 +195,11 @@ const CountryParadeScreen: React.FC<{
         ))}
       </AbsoluteFill>
 
-      <Audio
-        src={staticFile(`sounds/country_announcements/${countryCode}.mp3`)}
-      />
+      {hasValidCountryCode && (
+        <Audio
+          src={staticFile(`sounds/country_announcements/${countryCode}.mp3`)}
+        />
+      )}
 
       <AbsoluteFill
         style={{ backgroundColor: "#000", zIndex: 1, opacity: fullFlagOpacity }}
@@ -281,72 +291,89 @@ export interface FlagParadeProps {
   }[];
 }
 
+const PARADE_COLORS = {
+  purple: "#010a40",
+  pink: "#eb0273",
+  cyan: "#21d9c9",
+};
+
+const ParadeTitleScreen: React.FC<{ contestName: string }> = ({
+  contestName,
+}) => (
+  <AbsoluteFill
+    style={{
+      justifyContent: "center",
+      alignItems: "center",
+      background: `radial-gradient(circle, ${PARADE_COLORS.pink} 0%, ${PARADE_COLORS.purple} 100%)`,
+    }}
+  >
+    <h1
+      style={{
+        color: "white",
+        fontFamily: "Montserrat",
+        fontSize: "100px",
+        margin: 0,
+        fontWeight: 800,
+        textTransform: "uppercase",
+        letterSpacing: "15px",
+        textAlign: "center",
+        textShadow: `0 15px 40px rgba(0,0,0,0.5)`,
+      }}
+    >
+      {contestName}
+    </h1>
+  </AbsoluteFill>
+);
+
 export const FlagParade: React.FC<FlagParadeProps> = ({
   contestName,
   entries,
 }) => {
   const { fps, durationInFrames } = useVideoConfig();
 
-  const colors = {
-    purple: "#010a40",
-    pink: "#eb0273",
-    cyan: "#21d9c9",
-  };
-
   const introDuration = fps * 5;
   const outroDuration = fps * 5;
-  const paradeDuration = durationInFrames - introDuration - outroDuration;
+  const paradeDuration = Math.max(
+    1,
+    durationInFrames - introDuration - outroDuration,
+  );
 
   const sortedEntries = [...entries].sort((a, b) =>
     a.country.localeCompare(b.country),
   );
 
-  const framesPerCountry = Math.floor(paradeDuration / sortedEntries.length);
+  if (sortedEntries.length === 0) {
+    return (
+      <AbsoluteFill style={{ backgroundColor: PARADE_COLORS.purple }}>
+        <Audio src={staticFile("sounds/esc_flag_parade.mp3")} />
+        <ParadeTitleScreen contestName={contestName} />
+      </AbsoluteFill>
+    );
+  }
 
-  const TitleScreen = () => (
-    <AbsoluteFill
-      style={{
-        justifyContent: "center",
-        alignItems: "center",
-        background: `radial-gradient(circle, ${colors.pink} 0%, ${colors.purple} 100%)`,
-      }}
-    >
-      <h1
-        style={{
-          color: "white",
-          fontFamily: "Montserrat",
-          fontSize: "100px",
-          margin: 0,
-          fontWeight: 800,
-          textTransform: "uppercase",
-          letterSpacing: "15px",
-          textAlign: "center",
-          textShadow: `0 15px 40px rgba(0,0,0,0.5)`,
-        }}
-      >
-        {contestName}
-      </h1>
-    </AbsoluteFill>
+  const framesPerCountry = Math.max(
+    1,
+    Math.floor(paradeDuration / sortedEntries.length),
   );
 
   return (
-    <AbsoluteFill style={{ backgroundColor: colors.purple }}>
+    <AbsoluteFill style={{ backgroundColor: PARADE_COLORS.purple }}>
       <Audio src={staticFile("sounds/esc_flag_parade.mp3")} />
 
       <Sequence from={0} durationInFrames={introDuration}>
-        <TitleScreen />
+        <ParadeTitleScreen contestName={contestName} />
       </Sequence>
 
       {sortedEntries.map((entry, index) => {
         const startFrame = introDuration + index * framesPerCountry;
         const duration =
           index === sortedEntries.length - 1
-            ? paradeDuration - index * framesPerCountry
+            ? Math.max(1, paradeDuration - index * framesPerCountry)
             : framesPerCountry;
 
         return (
           <Sequence
-            key={`parade-${entry.countryCode}`}
+            key={`parade-${entry.countryCode}-${index}`}
             from={startFrame}
             durationInFrames={duration}
           >
@@ -363,7 +390,7 @@ export const FlagParade: React.FC<FlagParadeProps> = ({
         from={durationInFrames - outroDuration}
         durationInFrames={outroDuration}
       >
-        <TitleScreen />
+        <ParadeTitleScreen contestName={contestName} />
       </Sequence>
     </AbsoluteFill>
   );

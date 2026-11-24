@@ -9,17 +9,19 @@ datasource db {
 // dynamic models
 
 model GameRoom {
-  id             String     @id @default(uuid())
-  code           String     @unique
-  hostPin        String
-  status         GameStatus @default(SUBMISSIONS_OPEN)
-  currentVoterId String?
-  contestId      String
-  contest        Contest    @relation(fields: [contestId], references: [id])
-  players        Player[]
-  currentEntryId String?
-  currentEntry   Entry?     @relation(fields: [currentEntryId], references: [id])
-  createdAt      DateTime   @default(now())
+  id                 String       @id @default(uuid())
+  code               String       @unique
+  hostPin            String
+  status             GameStatus   @default(SUBMISSIONS_OPEN)
+  currentVoterId     String?
+  revealedPointIndex Int          @default(-1)
+  resultsStage       ResultsStage @default(PRESENTING)
+  contestId          String
+  contest            Contest      @relation(fields: [contestId], references: [id])
+  players            Player[]
+  currentEntryId     String?
+  currentEntry       Entry?       @relation(fields: [currentEntryId], references: [id], onDelete: SetNull)
+  createdAt          DateTime     @default(now())
 }
 
 model Player {
@@ -39,7 +41,7 @@ model Vote {
   playerId String
   player   Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
   entryId  String
-  entry    Entry  @relation(fields: [entryId], references: [id])
+  entry    Entry  @relation(fields: [entryId], references: [id], onDelete: Cascade)
 
   @@unique([playerId, entryId]) // one player can vote for one country only once
   @@unique([playerId, points])
@@ -85,4 +87,10 @@ enum GameStatus {
   WATCHING
   VOTING
   RESULTS
+}
+
+enum ResultsStage {
+  PRESENTING
+  WINNER_VIDEO
+  FINAL_SCOREBOARD
 }

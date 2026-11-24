@@ -16,20 +16,22 @@ export default function CustomContestSetup({
 }: CustomContestSetupProps) {
   const router = useRouter();
   const [contestName, setContestName] = useState("");
+  const [error, setError] = useState("");
   const [isPending, startTransition] = useTransition();
 
   const handleCreateGame = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!contestName.trim()) return;
+    if (!contestName.trim() || isPending) return;
+    setError("");
 
     startTransition(async () => {
       try {
         const contest = await createCustomContest(contestName);
         const room = await createRoom(contest.id);
         router.push(`/room/${room.code}?mode=host`);
-      } catch (error) {
-        console.error("Failed to create contest", error);
-        alert("Something went wrong");
+      } catch (err) {
+        console.error("Failed to create contest", err);
+        setError("Something went wrong. Please try again.");
       }
     });
   };
@@ -45,10 +47,16 @@ export default function CustomContestSetup({
             Name Your Party
           </h2>
           <p className="text-white/60 text-sm">
-            Give your Eurovision party a name. You'll invite friends to submit
-            their songs in the next step.
+            Give your Eurovision party a name. You&apos;ll invite friends to
+            submit their songs in the next step.
           </p>
         </div>
+
+        {error && (
+          <div className="mb-4 p-3 rounded-xl bg-red-950/60 border border-red-500/40 text-red-200 text-sm text-center font-semibold">
+            {error}
+          </div>
+        )}
 
         <form onSubmit={handleCreateGame} className="flex flex-col gap-6">
           <input

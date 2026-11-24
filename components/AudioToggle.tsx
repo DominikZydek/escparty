@@ -2,7 +2,11 @@
 
 import { useState, useEffect } from "react";
 import { Volume2, VolumeX } from "lucide-react";
-import { initBackgroundMusic, toggleBackgroundMusic } from "@/lib/audio";
+import {
+  initBackgroundMusic,
+  subscribeAudioState,
+  toggleBackgroundMusic,
+} from "@/lib/audio";
 
 export default function AudioToggle() {
   const [isPlaying, setIsPlaying] = useState(false);
@@ -13,18 +17,29 @@ export default function AudioToggle() {
       /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
         navigator.userAgent,
       );
-    setIsMobile(checkMobile);
+
+    const frameId = requestAnimationFrame(() => {
+      setIsMobile(checkMobile);
+    });
 
     if (!checkMobile) {
       initBackgroundMusic("/sounds/esc_theme.mp3", 0.15);
     }
+
+    const unsubscribe = subscribeAudioState((playing) => {
+      setIsPlaying(playing);
+    });
+
+    return () => {
+      cancelAnimationFrame(frameId);
+      unsubscribe();
+    };
   }, []);
 
   if (isMobile) return null;
 
   const handleToggle = () => {
-    const currentlyPlaying = toggleBackgroundMusic();
-    setIsPlaying(currentlyPlaying);
+    toggleBackgroundMusic();
   };
 
   return (

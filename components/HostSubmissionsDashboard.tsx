@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/Button";
 import { openLobby } from "@/app/actions/room";
@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { Entry } from "@prisma/client";
 import { getCountryCode } from "@/lib/countries";
+import { MIN_SUBMISSIONS } from "@/lib/scoring";
 
 interface Props {
   roomCode: string;
@@ -31,7 +32,7 @@ interface Props {
 
 function interleaveArrays(arrays: string[][]): string[] {
   const result: string[] = [];
-  const maxLength = Math.max(...arrays.map((arr) => arr.length));
+  const maxLength = Math.max(0, ...arrays.map((arr) => arr.length));
   for (let i = 0; i < maxLength; i++) {
     for (const arr of arrays) {
       if (arr[i]) result.push(arr[i]);
@@ -59,58 +60,126 @@ export default function HostSubmissionsDashboard({
   const [submitLink, setSubmitLink] = useState("");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isOpeningLobby, setIsOpeningLobby] = useState(false);
+  const [extensionInstalled, setExtensionInstalled] = useState<boolean | null>(
+    null,
+  );
+  const [error, setError] = useState("");
 
-  useEffect(() => {
-    setSubmitLink(`${window.location.origin}/submit/${roomCode}`);
-    fetchEntries();
+  const isSyncingRef = useRef(false);
 
-    const interval = setInterval(fetchEntries, 10000);
-    return () => clearInterval(interval);
+  const fetchEntries = useCallback(async () => {
+    if (isSyncingRef.current) return;
+    try {
+      const data = await getRoomEntries(roomCode);
+      if (!isSyncingRef.current) {
+        setEntries(data);
+      }
+    } catch (err) {
+      console.error("Failed to fetch entries:", err);
+    }
   }, [roomCode]);
 
-  const fetchEntries = async () => {
-    const data = await getRoomEntries(roomCode);
-    setEntries(data);
-  };
+  useEffect(() => {
+    const id = requestAnimationFrame(() => {
+      setSubmitLink(`${window.location.origin}/submit/${roomCode}`);
+    });
+    void fetchEntries();
+
+    const interval = setInterval(() => {
+      void fetchEntries();
+    }, 10000);
+
+    return () => {
+      cancelAnimationFrame(id);
+      clearInterval(interval);
+    };
+  }, [roomCode, fetchEntries]);
+
+  useEffect(() => {
+    let resolved = false;
+    const onPong = (event: MessageEvent) => {
+      if (event.source === window && event.data?.type === "CHECK_EXTENSION_PONG") {
+        resolved = true;
+        setExtensionInstalled(true);
+      }
+    };
+    window.addEventListener("message", onPong);
+    window.postMessage({ type: "CHECK_EXTENSION_PING" }, "*");
+
+    const timer = setTimeout(() => {
+      if (!resolved) setExtensionInstalled(false);
+    }, 1500);
+
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("message", onPong);
+    };
+  }, []);
 
   const copyToClipboard = () => {
-    navigator.clipboard.writeText(submitLink);
+    if (!submitLink) return;
+    navigator.clipboard.writeText(submitLink).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
   const handleOpenLobby = async () => {
+    if (isOpeningLobby || isSyncing || entries.length < MIN_SUBMISSIONS) return;
     if (
-      confirm(
+      !confirm(
         "Are you sure? This will close submissions and open the room for players to join the party!",
       )
     ) {
-      await openLobby(roomCode);
-      window.location.reload();
+      return;
+    }
+
+    setIsOpeningLobby(true);
+    setError("");
+    try {
+      const result = await openLobby(roomCode);
+      if (result?.error) {
+        setError(result.error);
+        setIsOpeningLobby(false);
+        return;
+      }
+      router.refresh();
+    } catch (err) {
+      console.error("Failed to open lobby:", err);
+      setError("Failed to open lobby. Please try again.");
+      setIsOpeningLobby(false);
     }
   };
 
   const handleDeleteEntry = async (entryId: string) => {
-    if (confirm("Are you sure you want to delete this submission?")) {
-      const result = await deleteEntry(entryId);
-      if (result.success) {
-        setEntries((prev) => prev.filter((e) => e.id !== entryId));
-      } else {
-        alert("Failed to delete entry.");
-      }
+    if (!confirm("Are you sure you want to delete this submission?")) return;
+    setError("");
+    const result = await deleteEntry(roomCode, entryId);
+    if (result.success) {
+      setEntries((prev) => prev.filter((e) => e.id !== entryId));
+    } else {
+      setError(result.error ?? "Failed to delete entry.");
     }
   };
 
   const fetchImagesFromExtension = (artist: string): Promise<string[]> => {
     return new Promise((resolve) => {
+      const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+      const cleanup = () => {
+        window.removeEventListener("message", listener);
+        clearTimeout(timeoutId);
+      };
+
       const listener = (event: MessageEvent) => {
         if (event.source !== window || !event.data) return;
 
         if (
           event.data.type === "FETCH_LASTFM_IMAGES_RESULT" &&
-          event.data.artist === artist
+          (event.data.requestId === requestId ||
+            (!event.data.requestId && event.data.artist === artist))
         ) {
-          window.removeEventListener("message", listener);
+          cleanup();
           resolve(
             event.data.images && event.data.images.length > 0
               ? event.data.images
@@ -119,13 +188,16 @@ export default function HostSubmissionsDashboard({
         }
       };
 
-      window.addEventListener("message", listener);
-      window.postMessage({ type: "FETCH_LASTFM_IMAGES", artist }, "*");
-
-      setTimeout(() => {
-        window.removeEventListener("message", listener);
+      const timeoutId = setTimeout(() => {
+        cleanup();
         resolve(["/fallback-postcard.png"]);
       }, 10000);
+
+      window.addEventListener("message", listener);
+      window.postMessage(
+        { type: "FETCH_LASTFM_IMAGES", artist, requestId },
+        "*",
+      );
     });
   };
 
@@ -181,41 +253,63 @@ export default function HostSubmissionsDashboard({
   };
 
   const handleSyncImages = async () => {
-    setIsSyncing(true);
-    const pendingEntries = entries.filter(
-      (e) =>
-        !e.imagesFetched || e.imageUrls?.includes("/fallback-postcard.png"),
-    );
-
-    for (const entry of pendingEntries) {
-      console.log(`Fetching imgs for: ${entry.artist}...`);
-
-      const finalImages = await processArtistImages(entry.artist);
-
-      await updateEntryImages(entry.id, finalImages);
-      setEntries((prev) =>
-        prev.map((e) =>
-          e.id === entry.id
-            ? { ...e, imagesFetched: true, imageUrls: finalImages }
-            : e,
-        ),
+    if (isSyncing) return;
+    if (extensionInstalled === false) {
+      setError(
+        "escparty Chrome extension not detected. Install and enable the extension to sync postcard images.",
       );
-
-      await new Promise((res) => setTimeout(res, 1000));
+      return;
     }
 
-    setIsSyncing(false);
+    setError("");
+    setIsSyncing(true);
+    isSyncingRef.current = true;
+
+    try {
+      const pendingEntries = entries.filter(
+        (e) =>
+          !e.imagesFetched || e.imageUrls?.includes("/fallback-postcard.png"),
+      );
+
+      for (const entry of pendingEntries) {
+        const finalImages = await processArtistImages(entry.artist);
+        await updateEntryImages(roomCode, entry.id, finalImages);
+        setEntries((prev) =>
+          prev.map((e) =>
+            e.id === entry.id
+              ? { ...e, imagesFetched: true, imageUrls: finalImages }
+              : e,
+          ),
+        );
+
+        await new Promise((res) => setTimeout(res, 1000));
+      }
+    } catch (err) {
+      console.error("Failed to sync images:", err);
+      setError("Some postcard images failed to sync.");
+    } finally {
+      isSyncingRef.current = false;
+      setIsSyncing(false);
+    }
   };
 
   const syncCount = entries.filter(
     (e) => !e.imagesFetched || e.imageUrls?.includes("/fallback-postcard.png"),
   ).length;
 
+  const hasEnoughEntries = entries.length >= MIN_SUBMISSIONS;
+
   return (
     <div className="min-h-screen w-full flex flex-col p-6 text-white overflow-hidden bg-black/50">
       <h1 className="text-3xl lg:text-4xl font-bold text-center mb-8 drop-shadow-lg shrink-0">
         Dashboard: <span className="text-pink-500">{contestName}</span>
       </h1>
+
+      {error && (
+        <div className="max-w-6xl mx-auto w-full mb-6 bg-red-950/60 border border-red-500/40 text-red-200 px-4 py-3 rounded-xl text-sm font-semibold text-center">
+          {error}
+        </div>
+      )}
 
       <div className="max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-6 flex-1">
         <div className="bg-black/80 border border-white/20 p-8 rounded-3xl backdrop-blur-md flex flex-col shadow-2xl relative overflow-hidden">
@@ -280,9 +374,16 @@ export default function HostSubmissionsDashboard({
           <div className="absolute inset-0 bg-linear-to-br from-pink-500/5 to-transparent pointer-events-none" />
 
           <div className="flex justify-between items-center mb-6 border-b border-white/10 pb-4 relative z-10">
-            <h2 className="text-xl font-bold flex items-center gap-2">
-              Submissions ({entries.length})
-            </h2>
+            <div>
+              <h2 className="text-xl font-bold flex items-center gap-2">
+                Submissions ({entries.length})
+              </h2>
+              {extensionInstalled === false && (
+                <p className="text-xs text-yellow-400/80 mt-1">
+                  Chrome extension not detected
+                </p>
+              )}
+            </div>
 
             <button
               onClick={handleSyncImages}
@@ -391,13 +492,21 @@ export default function HostSubmissionsDashboard({
             )}
           </div>
 
-          <div className="mt-auto pt-4 border-t border-white/10 relative z-10 shrink-0">
+          <div className="mt-auto pt-4 border-t border-white/10 relative z-10 shrink-0 space-y-2">
+            {!hasEnoughEntries && (
+              <p className="text-xs text-center text-yellow-400/90 font-mono">
+                Minimum {MIN_SUBMISSIONS} entries required to open lobby (
+                {entries.length}/{MIN_SUBMISSIONS})
+              </p>
+            )}
             <Button
               onClick={handleOpenLobby}
-              disabled={isSyncing}
+              disabled={isSyncing || isOpeningLobby || !hasEnoughEntries}
               className="w-full"
             >
-              Close Submissions & Open Lobby
+              {isOpeningLobby
+                ? "Opening Lobby..."
+                : "Close Submissions & Open Lobby"}
             </Button>
           </div>
         </div>

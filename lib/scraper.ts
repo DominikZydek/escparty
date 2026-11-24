@@ -63,7 +63,7 @@ function fillToTarget(images: string[], target: number): string[] {
 export async function fetchArtistImages(artist: string): Promise<string[]> {
   const TARGET_COUNT = 15;
 
-  let images = await fetchFromLastFm(artist);
+  const images = await fetchFromLastFm(artist);
 
   if (images.length >= 3) {
     return fillToTarget(images, TARGET_COUNT);

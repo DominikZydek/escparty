@@ -1,14 +1,15 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import Pusher from "pusher-js";
 import Button from "@/components/Button";
 import { Player, Avatar } from "@prisma/client";
 import { startRunningOrderDraw } from "@/app/actions/room";
-import { removePlayer } from "@/app/actions/player";
+import { kickPlayer } from "@/app/actions/player";
 import { useRouter } from "next/navigation";
 import QRCode from "react-qr-code";
 import { X } from "lucide-react";
+import { acquireChannel } from "@/lib/pusher-client";
+import { useRoomSync } from "@/lib/useRoomSync";
 
 type PlayerWithAvatar = Player & { avatar: Avatar | null };
 
@@ -23,55 +24,92 @@ export default function LobbyScreen({
 }: LobbyScreenProps) {
   const [players, setPlayers] = useState<PlayerWithAvatar[]>(initialPlayers);
   const [isStarting, setIsStarting] = useState(false);
+  const [error, setError] = useState("");
   const [joinUrl, setJoinUrl] = useState("");
+  const [displayHost, setDisplayHost] = useState("escparty.vercel.app");
 
   const router = useRouter();
 
+  useRoomSync({
+    roomCode,
+    expectedStatus: "LOBBY",
+    onSync: (snapshot) => {
+      if (snapshot.totalPlayers !== players.length) {
+        router.refresh();
+      }
+    },
+  });
+
   useEffect(() => {
-    setJoinUrl(`${window.location.origin}/room/${roomCode}?mode=player`);
+    setPlayers(initialPlayers);
+  }, [initialPlayers]);
 
-    const pusher = new Pusher(process.env.NEXT_PUBLIC_PUSHER_KEY!, {
-      cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER!,
+  useEffect(() => {
+    const origin = window.location.origin;
+    const host = window.location.host;
+    // Defer to microtask/RAF so eslint react-hooks/set-state-in-effect stays happy
+    const id = requestAnimationFrame(() => {
+      setJoinUrl(`${origin}/room/${roomCode}?mode=player`);
+      setDisplayHost(host);
     });
+    return () => cancelAnimationFrame(id);
+  }, [roomCode]);
 
-    const channel = pusher.subscribe(`room-${roomCode}`);
+  useEffect(() => {
+    const { channel, release } = acquireChannel(`room-${roomCode}`);
 
-    channel.bind("player-joined", (newPlayer: PlayerWithAvatar) => {
+    const handleJoined = (newPlayer: PlayerWithAvatar) => {
       setPlayers((prev) => {
         if (prev.find((p) => p.id === newPlayer.id)) return prev;
         return [...prev, newPlayer];
       });
-    });
+    };
 
-    channel.bind("player-left", (data: { playerId: string }) => {
+    const handleLeft = (data: { playerId: string }) => {
       setPlayers((prev) => prev.filter((p) => p.id !== data.playerId));
-    });
+    };
 
-    channel.bind("room-updated", (data: { status: string }) => {
-      if (data.status === "RUNNING_ORDER") {
+    const handleRoomUpdated = (data: { status: string }) => {
+      if (data.status !== "LOBBY") {
         router.refresh();
       }
-    });
+    };
+
+    channel.bind("player-joined", handleJoined);
+    channel.bind("player-left", handleLeft);
+    channel.bind("room-updated", handleRoomUpdated);
 
     return () => {
-      pusher.unsubscribe(`room-${roomCode}`);
+      channel.unbind("player-joined", handleJoined);
+      channel.unbind("player-left", handleLeft);
+      channel.unbind("room-updated", handleRoomUpdated);
+      release();
     };
   }, [roomCode, router]);
 
   const handleStartGame = async () => {
-    if (isStarting) return;
+    if (isStarting || players.length < 1) return;
     setIsStarting(true);
+    setError("");
     try {
-      await startRunningOrderDraw(roomCode);
-    } catch (error) {
-      console.error("Failed to start", error);
+      const res = await startRunningOrderDraw(roomCode);
+      if (res?.error) {
+        setError(res.error);
+        setIsStarting(false);
+      }
+    } catch (err) {
+      console.error("Failed to start", err);
+      setError("Failed to start running order draw.");
       setIsStarting(false);
     }
   };
 
   const handleKickPlayer = async (playerId: string) => {
     if (confirm("Are you sure you want to kick this player?")) {
-      await removePlayer(playerId, roomCode);
+      const res = await kickPlayer(playerId, roomCode);
+      if (res.error) {
+        setError(res.error);
+      }
     }
   };
 
@@ -83,7 +121,7 @@ export default function LobbyScreen({
           <p className="text-white/70 text-xl md:text-2xl font-light leading-relaxed max-w-lg">
             Scan to join instantly, or go to{" "}
             <span className="text-white font-mono bg-white/10 px-3 py-1.5 rounded-lg text-lg border border-white/10">
-              escparty.vercel.app
+              {displayHost}
             </span>
           </p>
         </div>
@@ -106,6 +144,12 @@ export default function LobbyScreen({
         </div>
       </div>
 
+      {error && (
+        <div className="mb-6 bg-red-950/60 border border-red-500/40 text-red-200 px-4 py-3 rounded-xl text-center text-sm font-bold">
+          {error}
+        </div>
+      )}
+
       <div className="flex-1 grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-10 content-start px-4">
         {players.map((player) => (
           <div
@@ -113,11 +157,17 @@ export default function LobbyScreen({
             className="flex flex-col items-center animate-in zoom-in duration-300 gap-3 group relative"
           >
             <div className="relative">
-              <img
-                src={player.avatar?.url || "/placeholder.png"}
-                alt={player.name}
-                className="w-28 h-28 rounded-full border-4 border-white/20 group-hover:border-white group-hover:scale-105 transition-all shadow-xl object-cover"
-              />
+              {player.avatar?.url ? (
+                <img
+                  src={player.avatar.url}
+                  alt={player.name}
+                  className="w-28 h-28 rounded-full border-4 border-white/20 group-hover:border-white group-hover:scale-105 transition-all shadow-xl object-cover"
+                />
+              ) : (
+                <div className="w-28 h-28 rounded-full border-4 border-white/20 bg-linear-to-br from-pink-600 to-purple-700 flex items-center justify-center text-4xl font-black shadow-xl">
+                  {player.name.charAt(0).toUpperCase()}
+                </div>
+              )}
               <div className="absolute -bottom-2 -right-2 bg-green-500 w-7 h-7 rounded-full border-4 border-gray-900 shadow-md" />
 
               <button

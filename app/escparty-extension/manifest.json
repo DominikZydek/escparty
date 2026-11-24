@@ -6,6 +6,7 @@
   "permissions": [],
   "host_permissions": [
     "https://www.last.fm/*",
+    "https://lastfm.freetls.fastly.net/*",
     "http://localhost:*/*",
     "https://*.vercel.app/*"
   ],

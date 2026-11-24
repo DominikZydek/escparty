@@ -1,6 +1,11 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import prisma from "@/lib/prisma";
+import {
+  normalizeRoomCode,
+  PLAYER_COOKIE_NAME,
+  verifyHostAccess,
+} from "@/lib/auth";
 
 import LobbyScreen from "@/components/LobbyScreen";
 import PlayerJoinScreen from "@/components/PlayerJoinScreen";
@@ -20,23 +25,33 @@ interface PageProps {
 }
 
 export default async function RoomPage({ params }: PageProps) {
-  const { roomCode } = await params;
+  const { roomCode: rawRoomCode } = await params;
+  const roomCode = normalizeRoomCode(rawRoomCode);
+
+  if (rawRoomCode !== roomCode) {
+    redirect(`/room/${roomCode}`);
+  }
+
   const cookieStore = await cookies();
-
-  const isHost = cookieStore.get("host_access")?.value === roomCode;
-  const playerId = cookieStore.get("playerId")?.value;
-
-  const room = await prisma.gameRoom.findUnique({
-    where: { code: roomCode },
-    include: {
-      players: { include: { avatar: true } },
-      contest: true,
-    },
-  });
+  const [isHost, room] = await Promise.all([
+    verifyHostAccess(roomCode),
+    prisma.gameRoom.findUnique({
+      where: { code: roomCode },
+      include: {
+        players: { include: { avatar: true } },
+        contest: true,
+      },
+    }),
+  ]);
 
   if (!room) {
     return <div className="text-white text-center mt-20">Room not found</div>;
   }
+
+  const playerIdCookie = cookieStore.get(PLAYER_COOKIE_NAME)?.value;
+  const currentPlayer = playerIdCookie
+    ? (room.players.find((p) => p.id === playerIdCookie) ?? null)
+    : null;
 
   switch (room.status) {
     case "SUBMISSIONS_OPEN":
@@ -69,7 +84,8 @@ export default async function RoomPage({ params }: PageProps) {
           </div>
         </div>
       );
-    case "LOBBY":
+
+    case "LOBBY": {
       if (isHost) {
         return (
           <LobbyScreen roomCode={roomCode} initialPlayers={room.players} />
@@ -77,9 +93,17 @@ export default async function RoomPage({ params }: PageProps) {
       }
 
       const avatars = await getAvatars();
-      return <PlayerJoinScreen roomCode={roomCode} avatars={avatars} />;
+      return (
+        <PlayerJoinScreen
+          roomCode={roomCode}
+          avatars={avatars}
+          roomStatus="LOBBY"
+          initialPlayer={currentPlayer}
+        />
+      );
+    }
 
-    case "RUNNING_ORDER":
+    case "RUNNING_ORDER": {
       if (isHost) {
         const entriesToDraw = await prisma.entry.findMany({
           where: { contestId: room.contestId },
@@ -90,12 +114,23 @@ export default async function RoomPage({ params }: PageProps) {
         );
       }
 
-      if (playerId) {
+      if (currentPlayer) {
         return <PlayerDrawWaitingScreen roomCode={roomCode} />;
       }
 
-      return redirect(`/join-room?code=${roomCode}`);
-    case "WATCHING":
+      // Late join allowed during RUNNING_ORDER
+      const avatars = await getAvatars();
+      return (
+        <PlayerJoinScreen
+          roomCode={roomCode}
+          avatars={avatars}
+          roomStatus="RUNNING_ORDER"
+          initialPlayer={null}
+        />
+      );
+    }
+
+    case "WATCHING": {
       const contestEntries = await prisma.entry.findMany({
         where: { contestId: room.contestId },
         orderBy: { order: "asc" },
@@ -112,7 +147,7 @@ export default async function RoomPage({ params }: PageProps) {
         );
       }
 
-      if (playerId) {
+      if (currentPlayer) {
         return (
           <PlayerWatchingScreen
             roomCode={roomCode}
@@ -122,72 +157,90 @@ export default async function RoomPage({ params }: PageProps) {
         );
       }
 
-      return redirect(`/join-room?code=${roomCode}`);
+      // Late join allowed during WATCHING
+      const avatars = await getAvatars();
+      return (
+        <PlayerJoinScreen
+          roomCode={roomCode}
+          avatars={avatars}
+          roomStatus="WATCHING"
+          initialPlayer={null}
+        />
+      );
+    }
 
-    case "VOTING":
+    case "VOTING": {
       if (isHost) {
-        const votedPlayersCount = await prisma.player.count({
-          where: {
-            roomCode: roomCode,
-            votes: { some: {} },
-          },
-        });
-        const contestEntriesForHost = await prisma.entry.findMany({
-          where: { contestId: room.contestId },
-          orderBy: { order: "asc" },
-        });
+        const [votedPlayers, contestEntriesForHost] = await Promise.all([
+          prisma.player.findMany({
+            where: {
+              roomCode,
+              votes: { some: {} },
+            },
+            select: { id: true },
+          }),
+          prisma.entry.findMany({
+            where: { contestId: room.contestId },
+            orderBy: { order: "asc" },
+          }),
+        ]);
 
         return (
           <HostVotingDashboard
             roomCode={roomCode}
             totalPlayers={room.players.length}
-            initialVotesCount={votedPlayersCount}
+            initialVotedPlayerIds={votedPlayers.map((p) => p.id)}
             entries={contestEntriesForHost}
           />
         );
       }
 
-      if (playerId) {
-        const entries = await prisma.entry.findMany({
-          where: { contestId: room.contestId },
-          orderBy: { order: "asc" },
-        });
-
-        const player = await prisma.player.findUnique({
-          where: { id: playerId },
-          include: { votes: true },
-        });
+      if (currentPlayer) {
+        const [entries, existingVotes] = await Promise.all([
+          prisma.entry.findMany({
+            where: { contestId: room.contestId },
+            orderBy: { order: "asc" },
+          }),
+          prisma.vote.findMany({
+            where: { playerId: currentPlayer.id },
+            select: { entryId: true, points: true },
+          }),
+        ]);
 
         return (
           <VotingScreen
             roomCode={roomCode}
-            playerId={playerId}
+            playerId={currentPlayer.id}
             entries={entries}
+            initialHasVoted={existingVotes.length > 0}
+            initialVotes={existingVotes}
           />
         );
       }
 
-      return redirect(`/join-room?code=${roomCode}`);
+      return redirect(`/join-room?code=${roomCode}&error=voting_in_progress`);
+    }
 
-    case "RESULTS":
-      const roomData = await prisma.gameRoom.findUnique({
-        where: { code: roomCode },
-        include: {
-          contest: true,
-          players: {
-            include: {
-              avatar: true,
-              votes: {
-                include: { entry: true },
+    case "RESULTS": {
+      const [roomData, allEntries] = await Promise.all([
+        prisma.gameRoom.findUnique({
+          where: { code: roomCode },
+          include: {
+            contest: true,
+            players: {
+              include: {
+                avatar: true,
+                votes: {
+                  include: { entry: true },
+                },
               },
             },
           },
-        },
-      });
-
-      const allEntries = await prisma.entry.findMany({
-        where: { contestId: room.contestId },
-      });
+        }),
+        prisma.entry.findMany({
+          where: { contestId: room.contestId },
+        }),
+      ]);
 
       if (!roomData) return <div>Error loading data</div>;
 
@@ -196,12 +249,15 @@ export default async function RoomPage({ params }: PageProps) {
           contest={roomData.contest}
           roomCode={roomCode}
           isHost={isHost}
-          currentPlayerId={playerId}
+          currentPlayerId={currentPlayer?.id}
           players={roomData.players}
           entries={allEntries}
           initialCurrentVoterId={roomData.currentVoterId}
+          initialRevealedIndex={roomData.revealedPointIndex}
+          initialResultsStage={roomData.resultsStage}
         />
       );
+    }
 
     default:
       return <div>Unknown Status</div>;

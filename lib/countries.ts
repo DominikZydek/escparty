@@ -61,7 +61,7 @@ export const COUNTRIES = [
   },
   {
     name: "Czech Republic",
-    altNames: ["Czechy", "Tschechien", "République tchèque", "República Checa"],
+    altNames: ["Czechia", "Czechy", "Tschechien", "République tchèque", "República Checa"],
     countryCode: "cz",
     flagColors: ["#ffffff", "#d7141a"],
   },
@@ -1501,14 +1501,24 @@ export const COUNTRIES = [
   }
 ];
 
+function findCountry(name: string) {
+  const normalized = name.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return COUNTRIES.find(
+    (c) =>
+      c.name.toLowerCase() === normalized ||
+      c.altNames.some((alt) => alt.toLowerCase() === normalized),
+  );
+}
+
 export function getCountryCode(name: string): string {
-    return COUNTRIES.find(c => c.name === name)?.countryCode || "xx";
+  return findCountry(name)?.countryCode || "xx";
 }
 
 export function getFlagColors(name: string): string[] {
-    return COUNTRIES.find(c => c.name === name)?.flagColors || ["#eb0273", "#010a40"];
+  return findCountry(name)?.flagColors || ["#eb0273", "#010a40"];
 }
 
 export function getEnglishName(name: string): string {
-    return COUNTRIES.find(c => c.altNames.includes(name))?.name || name;
+  return findCountry(name)?.name || name;
 }

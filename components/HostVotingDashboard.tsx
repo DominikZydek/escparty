@@ -1,11 +1,13 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import Pusher from "pusher-js";
+import { useState, useEffect, useMemo } from "react";
 import Button from "@/components/Button";
 import { endVoting } from "@/app/actions/room";
 import { useRouter } from "next/navigation";
 import { pauseBackgroundMusic, playBackgroundMusic } from "@/lib/audio";
+import { acquireChannel } from "@/lib/pusher-client";
+import { useRoomSync } from "@/lib/useRoomSync";
+import { toYouTubeEmbedUrl } from "@/lib/youtube";
 
 interface Entry {
   id: string;
@@ -18,22 +20,40 @@ interface Entry {
 interface HostVotingDashboardProps {
   roomCode: string;
   totalPlayers: number;
-  initialVotesCount: number;
+  initialVotedPlayerIds: string[];
   entries: Entry[];
 }
 
 export default function HostVotingDashboard({
   roomCode,
   totalPlayers,
-  initialVotesCount,
+  initialVotedPlayerIds,
   entries,
 }: HostVotingDashboardProps) {
   const router = useRouter();
-  const [votesCount, setVotesCount] = useState(initialVotesCount);
+  const [votedIds, setVotedIds] = useState<string[]>(initialVotedPlayerIds);
+  const [playerCount, setPlayerCount] = useState<number>(totalPlayers);
   const [isEnding, setIsEnding] = useState(false);
   const [currentEntryIndex, setCurrentEntryIndex] = useState(0);
 
-  const progress = totalPlayers > 0 ? (votesCount / totalPlayers) * 100 : 0;
+  const playableEntries = useMemo(
+    () => entries.filter((e) => Boolean(toYouTubeEmbedUrl(e.videoUrl))),
+    [entries],
+  );
+  const recapEntries = playableEntries.length > 0 ? playableEntries : entries;
+
+  const votesCount = votedIds.length;
+  const progress =
+    playerCount > 0 ? Math.min(100, (votesCount / playerCount) * 100) : 0;
+
+  useRoomSync({
+    roomCode,
+    expectedStatus: "VOTING",
+    onSync: (snapshot) => {
+      setVotedIds(snapshot.votedPlayerIds);
+      setPlayerCount(snapshot.totalPlayers);
+    },
+  });
 
   useEffect(() => {
     pauseBackgroundMusic();
@@ -43,40 +63,63 @@ export default function HostVotingDashboard({
   }, []);
 
   useEffect(() => {
-    const pusher = new Pusher(process.env.NEXT_PUBLIC_PUSHER_KEY!, {
-      cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER!,
-    });
+    const { channel, release } = acquireChannel(`room-${roomCode}`);
 
-    const channel = pusher.subscribe(`room-${roomCode}`);
+    const handleVoteCast = (data: { playerId?: string }) => {
+      if (!data?.playerId) return;
+      const pid = data.playerId;
+      setVotedIds((prev) => (prev.includes(pid) ? prev : [...prev, pid]));
+    };
 
-    channel.bind("vote-cast", () => {
-      setVotesCount((prev) => prev + 1);
-    });
+    const handleVoteWithdrawn = (data: { playerId?: string }) => {
+      if (!data?.playerId) return;
+      const pid = data.playerId;
+      setVotedIds((prev) => prev.filter((id) => id !== pid));
+    };
 
-    channel.bind("vote-withdrawn", () => {
-      setVotesCount((prev) => Math.max(0, prev - 1));
-    });
+    const handlePlayerJoined = () => {
+      setPlayerCount((prev) => prev + 1);
+    };
 
-    channel.bind("show-results", () => {
+    const handlePlayerLeft = (data: { playerId?: string }) => {
+      setPlayerCount((prev) => Math.max(0, prev - 1));
+      if (data?.playerId) {
+        setVotedIds((prev) => prev.filter((id) => id !== data.playerId));
+      }
+    };
+
+    const handleShowResults = () => {
       router.refresh();
-    });
+    };
+
+    channel.bind("vote-cast", handleVoteCast);
+    channel.bind("vote-withdrawn", handleVoteWithdrawn);
+    channel.bind("player-joined", handlePlayerJoined);
+    channel.bind("player-left", handlePlayerLeft);
+    channel.bind("show-results", handleShowResults);
 
     return () => {
-      pusher.unsubscribe(`room-${roomCode}`);
+      channel.unbind("vote-cast", handleVoteCast);
+      channel.unbind("vote-withdrawn", handleVoteWithdrawn);
+      channel.unbind("player-joined", handlePlayerJoined);
+      channel.unbind("player-left", handlePlayerLeft);
+      channel.unbind("show-results", handleShowResults);
+      release();
     };
   }, [roomCode, router]);
 
   useEffect(() => {
-    if (!entries || entries.length === 0) return;
+    if (!recapEntries || recapEntries.length <= 1) return;
 
     const intervalId = setInterval(() => {
-      setCurrentEntryIndex((prev) => (prev + 1) % entries.length);
+      setCurrentEntryIndex((prev) => (prev + 1) % recapEntries.length);
     }, 30000);
 
     return () => clearInterval(intervalId);
-  }, [entries]);
+  }, [recapEntries]);
 
   const handleEndVoting = async () => {
+    if (isEnding) return;
     setIsEnding(true);
     try {
       await endVoting(roomCode);
@@ -86,19 +129,21 @@ export default function HostVotingDashboard({
     }
   };
 
-  const currentEntry = entries?.[currentEntryIndex];
-  const videoUrl = currentEntry?.videoUrl;
+  const safeIndex =
+    recapEntries.length > 0 ? currentEntryIndex % recapEntries.length : 0;
+  const currentEntry = recapEntries[safeIndex];
+  const embedUrl = toYouTubeEmbedUrl(currentEntry?.videoUrl);
 
-  const iframeSrc = videoUrl
-    ? `${videoUrl}${videoUrl.includes("?") ? "&" : "?"}autoplay=1&mute=0&controls=0&start=45&end=75&modestbranding=1`
+  const iframeSrc = embedUrl
+    ? `${embedUrl}?autoplay=1&mute=0&controls=0&start=45&end=75&modestbranding=1&rel=0`
     : null;
 
   return (
     <div className="relative min-h-screen w-full flex items-center justify-center text-white overflow-hidden bg-black">
-      {iframeSrc && (
+      {iframeSrc && currentEntry && (
         <div className="absolute inset-0 z-0 pointer-events-none">
           <iframe
-            key={videoUrl}
+            key={currentEntry.id}
             src={iframeSrc}
             className="absolute top-1/2 left-1/2 w-[110vw] h-[110vh] max-w-none -translate-x-1/2 -translate-y-1/2 object-cover"
             allow="autoplay"
@@ -115,7 +160,7 @@ export default function HostVotingDashboard({
           <div className="overflow-hidden">
             <p className="text-xs text-white/50 uppercase tracking-widest mb-1 flex items-center gap-2">
               <span>
-                Recap ({currentEntryIndex + 1}/{entries.length})
+                Recap ({safeIndex + 1}/{recapEntries.length})
               </span>
               <span className="w-1 h-1 bg-white/30 rounded-full"></span>
               <span className="text-white/90 font-bold truncate">
@@ -140,7 +185,7 @@ export default function HostVotingDashboard({
         <div className="text-5xl font-black mb-1 drop-shadow-md">
           {votesCount}{" "}
           <span className="text-2xl text-white/50 font-medium">
-            / {totalPlayers}
+            / {playerCount}
           </span>
         </div>
         <p className="text-xs opacity-60 mb-6 uppercase tracking-widest">

@@ -1,6 +1,24 @@
 let currentTheme: HTMLAudioElement | null = null;
 let bgMusic: HTMLAudioElement | null = null;
 let isMutedByUser = true;
+let isBgActuallyPlaying = false;
+
+type AudioListener = (isPlaying: boolean) => void;
+const listeners = new Set<AudioListener>();
+
+function notifyListeners() {
+  for (const listener of listeners) {
+    listener(isBgActuallyPlaying);
+  }
+}
+
+export function subscribeAudioState(listener: AudioListener): () => void {
+  listeners.add(listener);
+  listener(isBgActuallyPlaying);
+  return () => {
+    listeners.delete(listener);
+  };
+}
 
 const isMobileDevice = () => {
   if (typeof window === "undefined") return false;
@@ -21,13 +39,27 @@ export const playBackgroundMusic = () => {
   if (isMobileDevice() || isMutedByUser) return;
 
   if (bgMusic && !currentTheme) {
-    bgMusic.play().catch(() => console.warn("Audio play blocked"));
+    bgMusic
+      .play()
+      .then(() => {
+        isBgActuallyPlaying = true;
+        notifyListeners();
+      })
+      .catch(() => {
+        isBgActuallyPlaying = false;
+        notifyListeners();
+        console.warn("Audio play blocked");
+      });
   }
 };
 
 export const pauseBackgroundMusic = () => {
   if (bgMusic) {
     bgMusic.pause();
+  }
+  if (isBgActuallyPlaying) {
+    isBgActuallyPlaying = false;
+    notifyListeners();
   }
 };
 

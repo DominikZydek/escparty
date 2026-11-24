@@ -32,7 +32,7 @@ export default function Home() {
     <div className="min-h-screen w-full flex flex-col justify-center items-center gap-4 md:gap-6 px-6 relative">
       <div className="relative w-64 md:w-80 lg:w-96">
         <img
-          src="./escparty_logo.png"
+          src="/escparty_logo.png"
           alt="ESC Party Logo"
           className="relative z-10 w-full h-auto drop-shadow-2xl"
         />
@@ -78,14 +78,15 @@ export default function Home() {
                 <Button
                   onClick={() => setIsHostLogin(false)}
                   variant="secondary"
+                  disabled={isPending}
                 >
                   Back
                 </Button>
               </div>
               <div className="flex-1 flex justify-center">
                 <Button
-                  onClick={handleHostLogin}
-                  disabled={isPending || !code || !pin}
+                  type="submit"
+                  disabled={isPending || !code.trim() || !pin.trim()}
                 >
                   {isPending ? "Loading..." : "Enter"}
                 </Button>

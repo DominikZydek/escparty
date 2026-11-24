@@ -2,16 +2,32 @@
 
 import { getCountryCode } from "@/lib/countries";
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import Pusher from "pusher-js";
-import { Player, Vote, Entry as PrismaEntry, Contest } from "@prisma/client";
+import type { Channel } from "pusher-js";
+import {
+  Player,
+  Vote,
+  Entry as PrismaEntry,
+  Contest,
+  ResultsStage,
+} from "@prisma/client";
 import Button from "@/components/Button";
 import {
   setNextVoter,
   revealNextPoint,
   revealAllPoints,
   finishGame,
+  showFinalScoreboard,
 } from "@/app/actions/room";
 import { pauseBackgroundMusic } from "@/lib/audio";
+import { acquireChannel } from "@/lib/pusher-client";
+import { useRoomSync } from "@/lib/useRoomSync";
+import {
+  calculateScoreboardEntries,
+  EUROVISION_POINTS_ASC,
+  getSortedVotingPlayers,
+  getWinnerEntry,
+} from "@/lib/scoring";
+import { toYouTubeEmbedUrl } from "@/lib/youtube";
 
 import { EmojiCanvas } from "./results/EmojiCanvas";
 import { ScoreboardGrid, CalculatedEntry } from "./results/ScoreboardGrid";
@@ -31,11 +47,11 @@ interface ResultsScreenProps {
   players: PlayerWithVotes[];
   entries: Entry[];
   initialCurrentVoterId: string | null;
+  initialRevealedIndex?: number;
+  initialResultsStage?: ResultsStage;
 }
 
 const AVAILABLE_EMOJIS = ["flag", "❤️", "🔥", "👏", "🤯", "💩"];
-
-const EUROVISION_POINTS = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12];
 
 export default function ResultsScreen({
   contest,
@@ -45,65 +61,34 @@ export default function ResultsScreen({
   players,
   entries,
   initialCurrentVoterId,
+  initialRevealedIndex = -1,
+  initialResultsStage = "PRESENTING",
 }: ResultsScreenProps) {
-  const [showWinner, setShowWinner] = useState(false);
-  const [videoEnded, setVideoEnded] = useState(false);
+  const [resultsStage, setResultsStage] =
+    useState<ResultsStage>(initialResultsStage);
   const [currentVoterId, setCurrentVoterId] = useState<string | null>(
     initialCurrentVoterId,
   );
+  const [revealedIndex, setRevealedIndex] =
+    useState<number>(initialRevealedIndex);
+  const [isActionPending, setIsActionPending] = useState(false);
 
-  const [revealedIndex, setRevealedIndex] = useState<number>(-1);
+  const privateChannelRef = useRef<Channel | null>(null);
+  const isEmojiChannelReadyRef = useRef(false);
+  const announcementAudioRef = useRef<HTMLAudioElement | null>(null);
 
-  const privateChannelRef = useRef<any>(null);
+  const showWinner = resultsStage !== "PRESENTING";
+  const videoEnded = resultsStage === "FINAL_SCOREBOARD";
 
-  const winner = useMemo(() => {
-    if (!entries || entries.length === 0) return null;
-    const scores: Record<string, number> = {};
-    entries.forEach((e) => (scores[e.id] = 0));
+  const winner = useMemo(
+    () => getWinnerEntry(entries, players),
+    [entries, players],
+  );
 
-    players.forEach((player) => {
-      player.votes.forEach((vote) => {
-        if (scores[vote.entryId] !== undefined)
-          scores[vote.entryId] += vote.points;
-      });
-    });
-
-    return entries
-      .map((e) => ({ ...e, points: scores[e.id] }))
-      .sort((a, b) => b.points - a.points)[0];
-  }, [entries, players]);
-
-  const sortedPlayers = useMemo(() => {
-    if (!entries || entries.length === 0 || !players || players.length === 0)
-      return [];
-
-    const finalScores: Record<string, number> = {};
-    entries.forEach((e) => (finalScores[e.id] = 0));
-
-    players.forEach((player) => {
-      player.votes.forEach((vote) => {
-        if (finalScores[vote.entryId] !== undefined) {
-          finalScores[vote.entryId] += vote.points;
-        }
-      });
-    });
-
-    const ultimateWinnerId = Object.entries(finalScores).sort(
-      (a, b) => b[1] - a[1],
-    )[0]?.[0];
-
-    return [...players].sort((a, b) => {
-      const pointsGivenToWinnerA =
-        a.votes.find((v) => v.entryId === ultimateWinnerId)?.points || 0;
-      const pointsGivenToWinnerB =
-        b.votes.find((v) => v.entryId === ultimateWinnerId)?.points || 0;
-
-      if (pointsGivenToWinnerA !== pointsGivenToWinnerB) {
-        return pointsGivenToWinnerA - pointsGivenToWinnerB;
-      }
-      return a.name.localeCompare(b.name);
-    });
-  }, [players, entries]);
+  const sortedPlayers = useMemo(
+    () => getSortedVotingPlayers(entries, players),
+    [players, entries],
+  );
 
   const currentVoterIndex = useMemo(() => {
     if (!currentVoterId) return -1;
@@ -112,101 +97,79 @@ export default function ResultsScreen({
 
   const calculatedEntries: CalculatedEntry[] = useMemo(() => {
     if (showWinner && !videoEnded) return [];
-
-    const scores: Record<
-      string,
-      { total: number; currentPointsToAdd: number | null }
-    > = {};
-    entries.forEach(
-      (e) => (scores[e.id] = { total: 0, currentPointsToAdd: null }),
+    return calculateScoreboardEntries(
+      entries,
+      sortedPlayers,
+      currentVoterId,
+      revealedIndex,
+      showWinner,
     );
-
-    if (currentVoterId === null && !showWinner) {
-      return entries
-        .map((e) => ({ ...e, points: 0, currentPointsToAdd: null }))
-        .sort((a, b) => a.country.localeCompare(b.country));
-    }
-
-    sortedPlayers.forEach((player, index) => {
-      if (showWinner) {
-        player.votes.forEach((v) => {
-          scores[v.entryId].total += v.points;
-        });
-      } else {
-        if (index < currentVoterIndex) {
-          player.votes.forEach((v) => {
-            scores[v.entryId].total += v.points;
-          });
-        } else if (index === currentVoterIndex) {
-          player.votes.forEach((v) => {
-            const pointIdx = EUROVISION_POINTS.indexOf(v.points);
-            if (pointIdx !== -1 && pointIdx <= revealedIndex) {
-              scores[v.entryId].total += v.points;
-              if (pointIdx === revealedIndex) {
-                scores[v.entryId].currentPointsToAdd = v.points;
-              }
-            }
-          });
-        }
-      }
-    });
-
-    return Object.entries(scores)
-      .map(([id, data]) => ({
-        ...entries.find((e) => e.id === id)!,
-        points: data.total,
-        currentPointsToAdd: data.currentPointsToAdd,
-      }))
-      .sort((a, b) => b.points - a.points);
   }, [
     entries,
     sortedPlayers,
     currentVoterId,
-    currentVoterIndex,
     revealedIndex,
     showWinner,
     videoEnded,
   ]);
 
+  useRoomSync({
+    roomCode,
+    expectedStatus: "RESULTS",
+    onSync: (snapshot) => {
+      setCurrentVoterId(snapshot.currentVoterId);
+      setRevealedIndex(snapshot.revealedPointIndex);
+      setResultsStage(snapshot.resultsStage);
+    },
+  });
+
   useEffect(() => {
-    const pusher = new Pusher(process.env.NEXT_PUBLIC_PUSHER_KEY!, {
-      cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER!,
-    });
-    const publicChannel = pusher.subscribe(`room-${roomCode}`);
+    const { channel, release } = acquireChannel(`room-${roomCode}`);
 
-    publicChannel.bind(
-      "voter-changed",
-      (data: { currentVoterId: string | null }) => {
-        setRevealedIndex(-1);
-        setCurrentVoterId(data.currentVoterId);
-      },
-    );
+    const handleVoterChanged = (data: { currentVoterId: string | null }) => {
+      setRevealedIndex(-1);
+      setCurrentVoterId(data.currentVoterId);
+    };
 
-    publicChannel.bind("point-revealed", (data: { newIndex: number }) => {
-      setRevealedIndex(data.newIndex);
-    });
+    const handlePointRevealed = (data: { newIndex: number }) => {
+      setRevealedIndex((prev) => Math.max(prev, data.newIndex));
+    };
 
-    publicChannel.bind("all-points-revealed", () => {
-      setRevealedIndex(EUROVISION_POINTS.length - 1);
-    });
+    const handleAllPointsRevealed = () => {
+      setRevealedIndex(EUROVISION_POINTS_ASC.length - 1);
+    };
 
-    publicChannel.bind("game-finished", () => {
-      setShowWinner(true);
+    const handleGameFinished = () => {
+      setResultsStage("WINNER_VIDEO");
       pauseBackgroundMusic();
-    });
+    };
+
+    const handleScoreboardShown = () => {
+      setResultsStage("FINAL_SCOREBOARD");
+    };
+
+    channel.bind("voter-changed", handleVoterChanged);
+    channel.bind("point-revealed", handlePointRevealed);
+    channel.bind("all-points-revealed", handleAllPointsRevealed);
+    channel.bind("game-finished", handleGameFinished);
+    channel.bind("scoreboard-shown", handleScoreboardShown);
 
     return () => {
-      pusher.unsubscribe(`room-${roomCode}`);
-      pusher.disconnect();
+      channel.unbind("voter-changed", handleVoterChanged);
+      channel.unbind("point-revealed", handlePointRevealed);
+      channel.unbind("all-points-revealed", handleAllPointsRevealed);
+      channel.unbind("game-finished", handleGameFinished);
+      channel.unbind("scoreboard-shown", handleScoreboardShown);
+      release();
     };
   }, [roomCode]);
 
-  // AUDIO
+  // Host country announcement audio (stops previous clip to avoid overlapping speech)
   useEffect(() => {
     if (!isHost) return;
 
     if (revealedIndex >= 0 && currentVoterIndex >= 0 && !showWinner) {
-      const currentPoints = EUROVISION_POINTS[revealedIndex];
+      const currentPoints = EUROVISION_POINTS_ASC[revealedIndex];
       const activePlayer = sortedPlayers[currentVoterIndex];
       const vote = activePlayer?.votes.find((v) => v.points === currentPoints);
 
@@ -214,12 +177,27 @@ export default function ResultsScreen({
         const targetEntry = entries.find((e) => e.id === vote.entryId);
         if (targetEntry) {
           const code = getCountryCode(targetEntry.country).toLowerCase();
-          const audio = new Audio(`/sounds/country_announcements/${code}.mp3`);
-          audio.volume = 0.8;
-          audio.play().catch((e) => console.error("Audio play failed:", e));
+          if (code !== "xx") {
+            if (announcementAudioRef.current) {
+              announcementAudioRef.current.pause();
+              announcementAudioRef.current.currentTime = 0;
+            }
+            const audio = new Audio(
+              `/sounds/country_announcements/${code}.mp3`,
+            );
+            audio.volume = 0.8;
+            announcementAudioRef.current = audio;
+            audio.play().catch((e) => console.error("Audio play failed:", e));
+          }
         }
       }
     }
+
+    return () => {
+      if (announcementAudioRef.current) {
+        announcementAudioRef.current.pause();
+      }
+    };
   }, [
     revealedIndex,
     currentVoterIndex,
@@ -231,21 +209,40 @@ export default function ResultsScreen({
 
   useEffect(() => {
     if (!showWinner || videoEnded || isHost) return;
-    const pusher = new Pusher(process.env.NEXT_PUBLIC_PUSHER_KEY!, {
-      cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER!,
-      authEndpoint: "/api/pusher/auth",
-    });
     const privateChannelName = `private-emojis-${roomCode}`;
-    privateChannelRef.current = pusher.subscribe(privateChannelName);
+    const { channel, release } = acquireChannel(privateChannelName);
+    privateChannelRef.current = channel;
+    isEmojiChannelReadyRef.current = Boolean(channel.subscribed);
+
+    const handleSubscribed = () => {
+      isEmojiChannelReadyRef.current = true;
+    };
+
+    channel.bind("pusher:subscription_succeeded", handleSubscribed);
+
     return () => {
-      pusher.unsubscribe(privateChannelName);
-      pusher.disconnect();
+      channel.unbind("pusher:subscription_succeeded", handleSubscribed);
+      isEmojiChannelReadyRef.current = false;
+      privateChannelRef.current = null;
+      release();
     };
   }, [showWinner, videoEnded, isHost, roomCode]);
 
-  const isFinishedRevealing = revealedIndex >= EUROVISION_POINTS.length - 1;
+  const runLockedAction = async (fn: () => Promise<unknown>) => {
+    if (isActionPending) return;
+    setIsActionPending(true);
+    try {
+      await fn();
+    } catch (err) {
+      console.error("Results action failed:", err);
+    } finally {
+      setIsActionPending(false);
+    }
+  };
+
+  const isFinishedRevealing = revealedIndex >= EUROVISION_POINTS_ASC.length - 1;
   const nextPointToReveal = !isFinishedRevealing
-    ? EUROVISION_POINTS[revealedIndex + 1]
+    ? EUROVISION_POINTS_ASC[revealedIndex + 1]
     : null;
 
   const currentVoterVotes =
@@ -288,16 +285,24 @@ export default function ResultsScreen({
                   <button
                     key={emoji}
                     onClick={() => {
-                      if (currentPlayerId && privateChannelRef.current) {
+                      if (
+                        currentPlayerId &&
+                        privateChannelRef.current &&
+                        isEmojiChannelReadyRef.current
+                      ) {
                         if (navigator.vibrate) navigator.vibrate(50);
                         const payload = isFirst ? "WINNER_FLAG" : emoji;
-                        privateChannelRef.current.trigger(
-                          "client-emoji-tapped",
-                          {
-                            playerId: currentPlayerId,
-                            emoji: payload,
-                          },
-                        );
+                        try {
+                          privateChannelRef.current.trigger(
+                            "client-emoji-tapped",
+                            {
+                              playerId: currentPlayerId,
+                              emoji: payload,
+                            },
+                          );
+                        } catch {
+                          // Ignore if socket temporarily reconnecting
+                        }
                       }
                     }}
                     className="bg-white/10 hover:bg-white/20 active:bg-white/30 active:scale-90 text-5xl py-6 rounded-2xl border border-white/10 transition-all shadow-lg flex items-center justify-center"
@@ -318,9 +323,9 @@ export default function ResultsScreen({
       );
     }
 
-    const videoUrl = winner?.videoUrl;
-    const iframeSrc = videoUrl
-      ? `${videoUrl}${videoUrl.includes("?") ? "&" : "?"}autoplay=1&mute=0&controls=0&modestbranding=1&rel=0`
+    const embedUrl = toYouTubeEmbedUrl(winner?.videoUrl);
+    const iframeSrc = embedUrl
+      ? `${embedUrl}?autoplay=1&mute=0&controls=0&modestbranding=1&rel=0`
       : null;
 
     return (
@@ -328,7 +333,7 @@ export default function ResultsScreen({
         {iframeSrc ? (
           <div className="absolute inset-0 z-0 pointer-events-none">
             <iframe
-              key={videoUrl}
+              key={winner?.id}
               src={iframeSrc}
               className="absolute top-1/2 left-1/2 w-[110vw] h-[110vh] max-w-none -translate-x-1/2 -translate-y-1/2 object-cover"
               allow="autoplay"
@@ -337,7 +342,7 @@ export default function ResultsScreen({
           </div>
         ) : (
           <div className="absolute inset-0 z-0 flex items-center justify-center bg-black">
-            Brak wideo
+            No video available
           </div>
         )}
 
@@ -370,8 +375,11 @@ export default function ResultsScreen({
               {winner.songTitle || winner.title}
             </p>
             <button
-              onClick={() => setVideoEnded(true)}
-              className="w-full py-2 bg-white/10 hover:bg-white/20 border border-white/20 rounded font-bold text-xs uppercase tracking-wider transition-colors"
+              onClick={() =>
+                runLockedAction(() => showFinalScoreboard(roomCode))
+              }
+              disabled={isActionPending}
+              className="w-full py-2 bg-white/10 hover:bg-white/20 border border-white/20 rounded font-bold text-xs uppercase tracking-wider transition-colors disabled:opacity-50"
             >
               Scoreboard
             </button>
@@ -385,11 +393,17 @@ export default function ResultsScreen({
               id={`avatar-container-${player.id}`}
               className="relative flex flex-col items-center"
             >
-              <img
-                src={player.avatar?.url || "/placeholder.png"}
-                className="w-14 h-14 md:w-16 md:h-16 rounded-full border-2 border-white/30 shadow-xl object-cover z-10 relative"
-                alt={player.name}
-              />
+              {player.avatar?.url ? (
+                <img
+                  src={player.avatar.url}
+                  className="w-14 h-14 md:w-16 md:h-16 rounded-full border-2 border-white/30 shadow-xl object-cover z-10 relative"
+                  alt={player.name}
+                />
+              ) : (
+                <div className="w-14 h-14 md:w-16 md:h-16 rounded-full border-2 border-white/30 bg-linear-to-br from-pink-600 to-purple-700 flex items-center justify-center font-black text-xl shadow-xl z-10 relative">
+                  {player.name.charAt(0).toUpperCase()}
+                </div>
+              )}
               <span className="text-xs font-bold mt-2 text-white/90 bg-black/80 px-3 py-1 rounded-full border border-white/10 shadow-md">
                 {player.name}
               </span>
@@ -399,6 +413,9 @@ export default function ResultsScreen({
       </div>
     );
   }
+
+  const activeVoter =
+    currentVoterIndex >= 0 ? sortedPlayers[currentVoterIndex] : null;
 
   // SCOREBOARD
   return (
@@ -412,26 +429,31 @@ export default function ResultsScreen({
 
       {!showWinner && (
         <div className="flex justify-center mb-6 h-12 shrink-0">
-          {currentVoterId ? (
+          {activeVoter ? (
             <div
-              key={currentVoterId}
+              key={activeVoter.id}
               className="flex items-center gap-4 bg-black/50 px-6 py-2 rounded-full border border-white/20 animate-in fade-in slide-in-from-top-4 duration-500"
             >
-              <img
-                src={
-                  sortedPlayers[currentVoterIndex]?.avatar?.url ||
-                  "/placeholder.png"
-                }
-                className="w-8 h-8 rounded-full border-2 border-white object-cover"
-                alt="Avatar"
-              />
+              {activeVoter.avatar?.url ? (
+                <img
+                  src={activeVoter.avatar.url}
+                  className="w-8 h-8 rounded-full border-2 border-white object-cover"
+                  alt="Avatar"
+                />
+              ) : (
+                <div className="w-8 h-8 rounded-full border-2 border-white bg-pink-600 flex items-center justify-center text-xs font-black">
+                  {activeVoter.name.charAt(0).toUpperCase()}
+                </div>
+              )}
               <span className="text-lg font-bold">
-                {sortedPlayers[currentVoterIndex]?.name} is voting...
+                {activeVoter.name} is voting...
               </span>
             </div>
           ) : (
             <div className="text-white/50 italic flex items-center h-full">
-              Waiting for host to start the ceremony...
+              {sortedPlayers.length === 0
+                ? "No votes were cast in this game."
+                : "Waiting for host to start the ceremony..."}
             </div>
           )}
         </div>
@@ -450,17 +472,35 @@ export default function ResultsScreen({
               Current Stage
             </span>
             <span className="font-bold">
-              {currentVoterId
-                ? `Voting: ${sortedPlayers[currentVoterIndex]?.name}`
-                : "Waiting to start..."}
+              {activeVoter
+                ? `Voting: ${activeVoter.name}`
+                : sortedPlayers.length === 0
+                  ? "No voters"
+                  : "Waiting to start..."}
             </span>
           </div>
           <div className="flex gap-4">
-            {!currentVoterId && (
+            {!currentVoterId && sortedPlayers.length > 0 && (
               <Button
-                onClick={() => setNextVoter(roomCode, sortedPlayers[0].id)}
+                disabled={isActionPending}
+                onClick={() =>
+                  runLockedAction(() =>
+                    setNextVoter(roomCode, sortedPlayers[0].id),
+                  )
+                }
               >
                 Start Presentation
+              </Button>
+            )}
+
+            {!currentVoterId && sortedPlayers.length === 0 && (
+              <Button
+                disabled={isActionPending}
+                onClick={() =>
+                  runLockedAction(() => showFinalScoreboard(roomCode))
+                }
+              >
+                Show Final Scoreboard
               </Button>
             )}
 
@@ -469,28 +509,41 @@ export default function ResultsScreen({
                 {!isFinishedRevealing ? (
                   <>
                     <button
-                      onClick={() => revealAllPoints(roomCode)}
-                      className="px-4 py-2 bg-red-600/20 hover:bg-red-600 text-red-500 hover:text-white border border-red-600 rounded font-bold text-xs uppercase transition-colors"
+                      disabled={isActionPending}
+                      onClick={() =>
+                        runLockedAction(() => revealAllPoints(roomCode))
+                      }
+                      className="px-4 py-2 bg-red-600/20 hover:bg-red-600 text-red-500 hover:text-white border border-red-600 rounded font-bold text-xs uppercase transition-colors disabled:opacity-50"
                     >
                       Force Reveal All
                     </button>
                     <button
+                      disabled={isActionPending}
                       onClick={() =>
-                        revealNextPoint(roomCode, revealedIndex + 1)
+                        runLockedAction(() =>
+                          revealNextPoint(roomCode, revealedIndex + 1),
+                        )
                       }
-                      className="px-4 py-2 bg-yellow-600/20 hover:bg-yellow-600 text-yellow-500 hover:text-white border border-yellow-600 rounded font-bold text-xs uppercase transition-colors"
+                      className="px-4 py-2 bg-yellow-600/20 hover:bg-yellow-600 text-yellow-500 hover:text-white border border-yellow-600 rounded font-bold text-xs uppercase transition-colors disabled:opacity-50"
                     >
                       Force Reveal {nextPointToReveal} pts
                     </button>
                   </>
                 ) : (
                   <Button
-                    onClick={() => {
-                      const nextIndex = currentVoterIndex + 1;
-                      if (nextIndex >= sortedPlayers.length)
-                        finishGame(roomCode);
-                      else setNextVoter(roomCode, sortedPlayers[nextIndex].id);
-                    }}
+                    disabled={isActionPending}
+                    onClick={() =>
+                      runLockedAction(() => {
+                        const nextIndex = currentVoterIndex + 1;
+                        if (nextIndex >= sortedPlayers.length) {
+                          return finishGame(roomCode);
+                        }
+                        return setNextVoter(
+                          roomCode,
+                          sortedPlayers[nextIndex].id,
+                        );
+                      })
+                    }
                   >
                     {currentVoterIndex + 1 >= sortedPlayers.length
                       ? "Reveal Winner"
@@ -511,7 +564,7 @@ export default function ResultsScreen({
             <div className="bg-linear-to-br from-pink-600 to-purple-700 p-1 rounded-2xl shadow-2xl animate-in zoom-in duration-300">
               <div className="bg-black rounded-xl p-8 text-center flex flex-col items-center">
                 <h2 className="text-2xl font-bold mb-2 text-white">
-                  It's your turn!
+                  It&apos;s your turn!
                 </h2>
 
                 {nextTargetEntry && (
@@ -535,8 +588,13 @@ export default function ResultsScreen({
                 )}
 
                 <button
-                  onClick={() => revealNextPoint(roomCode, revealedIndex + 1)}
-                  className="bg-white text-black text-2xl font-black uppercase py-4 px-12 rounded-lg hover:scale-105 transition-transform active:scale-95 shadow-[0_0_30px_rgba(255,255,255,0.3)]"
+                  disabled={isActionPending}
+                  onClick={() =>
+                    runLockedAction(() =>
+                      revealNextPoint(roomCode, revealedIndex + 1),
+                    )
+                  }
+                  className="bg-white text-black text-2xl font-black uppercase py-4 px-12 rounded-lg hover:scale-105 transition-transform active:scale-95 shadow-[0_0_30px_rgba(255,255,255,0.3)] disabled:opacity-50"
                 >
                   Reveal {nextPointToReveal} Points
                 </button>

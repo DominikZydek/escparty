@@ -10,6 +10,7 @@ import {
   continueRender,
   spring,
   Easing,
+  random,
 } from "remotion";
 
 import { getFlagColors } from "@/lib/countries";
@@ -309,7 +310,7 @@ export const EurovisionPostcard: React.FC<PostcardProps> = ({
                 color: currentFlash.color,
                 margin: 0,
                 textTransform: "uppercase",
-                transform: `scale(${currentFlash.scale}) rotate(${Math.random() * 4 - 2}deg)`,
+                transform: `scale(${currentFlash.scale}) rotate(${random(`flash-${Math.floor(frame / 3)}`) * 4 - 2}deg)`,
                 textShadow: `10px 10px 0px ${colors.purple}`,
               }}
             >
@@ -433,7 +434,7 @@ export const EurovisionPostcard: React.FC<PostcardProps> = ({
                 textShadow: `0px 5px 15px rgba(0,0,0,0.5)`,
               }}
             >
-              "{songTitle}"
+              &quot;{songTitle}&quot;
             </h2>
           </div>
         </AbsoluteFill>

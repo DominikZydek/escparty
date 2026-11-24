@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import Pusher from "pusher-js";
 import { useRouter } from "next/navigation";
 import { Entry } from "@prisma/client";
 import Button from "@/components/Button";
 import { playEntry, startVoting } from "@/app/actions/room";
 import VideoPlayer from "./VideoPlayer";
 import { pauseBackgroundMusic, playBackgroundMusic } from "@/lib/audio";
+import { acquireChannel } from "@/lib/pusher-client";
+import { useRoomSync } from "@/lib/useRoomSync";
 
 interface HostWatchingScreenProps {
   roomCode: string;
@@ -37,6 +38,16 @@ export default function HostWatchingScreen({
     currentEntryIndex !== -1 && currentEntryIndex < entries.length - 1;
   const hasPrev = currentEntryIndex > 0;
 
+  useRoomSync({
+    roomCode,
+    expectedStatus: "WATCHING",
+    onSync: (snapshot) => {
+      if (snapshot.currentEntryId && snapshot.currentEntryId !== currentEntryId) {
+        setCurrentEntryId(snapshot.currentEntryId);
+      }
+    },
+  });
+
   useEffect(() => {
     pauseBackgroundMusic();
     return () => {
@@ -45,26 +56,31 @@ export default function HostWatchingScreen({
   }, []);
 
   useEffect(() => {
-    const pusher = new Pusher(process.env.NEXT_PUBLIC_PUSHER_KEY!, {
-      cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER!,
-    });
-    const channel = pusher.subscribe(`room-${roomCode}`);
+    const { channel, release } = acquireChannel(`room-${roomCode}`);
 
-    channel.bind("video-changed", (data: { entryId: string | null }) => {
+    const handleVideoChanged = (data: { entryId: string | null }) => {
       setCurrentEntryId(data.entryId);
-    });
+    };
 
-    channel.bind("voting-started", () => {
+    const handlePhaseChange = () => {
       router.refresh();
-    });
+    };
+
+    channel.bind("video-changed", handleVideoChanged);
+    channel.bind("voting-started", handlePhaseChange);
+    channel.bind("show-results", handlePhaseChange);
 
     return () => {
-      pusher.unsubscribe(`room-${roomCode}`);
+      channel.unbind("video-changed", handleVideoChanged);
+      channel.unbind("voting-started", handlePhaseChange);
+      channel.unbind("show-results", handlePhaseChange);
+      release();
     };
   }, [roomCode, router]);
 
   const handlePlay = useCallback(
     async (entryId: string) => {
+      if (!entryId) return;
       try {
         await playEntry(roomCode, entryId);
       } catch (error) {
@@ -91,6 +107,7 @@ export default function HostWatchingScreen({
   }, [hasPrev, entries, currentEntryIndex, handlePlay]);
 
   const handleStartVoting = async () => {
+    if (isStartingVoting) return;
     setIsStartingVoting(true);
     try {
       await startVoting(roomCode);
@@ -115,7 +132,7 @@ export default function HostWatchingScreen({
             contestName={contestName}
             isFlagParade={true}
             entries={entries}
-            onNext={() => handlePlay(entries[0]?.id)}
+            onNext={entries.length > 0 ? handleNext : undefined}
           />
         ) : currentEntry && currentEntry.videoUrl ? (
           <VideoPlayer
@@ -141,7 +158,7 @@ export default function HostWatchingScreen({
             <div className="bg-white/10 p-6 rounded-2xl border border-white/10 mt-2">
               <h2 className="text-3xl font-black">{currentEntry.country}</h2>
               <p className="text-xl opacity-80 mt-1">
-                {currentEntry.artist} - "{currentEntry.songTitle}"
+                {currentEntry.artist} - &quot;{currentEntry.songTitle}&quot;
               </p>
             </div>
           )

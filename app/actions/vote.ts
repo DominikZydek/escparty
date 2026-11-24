@@ -1,62 +1,45 @@
-'use server'
+"use server";
 
-import prisma from '@/lib/prisma';
-import { pusherServer } from '@/lib/pusher';
+import prisma from "@/lib/prisma";
+import { pusherServer } from "@/lib/pusher";
+import { getVerifiedPlayer, normalizeRoomCode } from "@/lib/auth";
+import { validateVotesPayload, type VoteInput } from "@/lib/scoring";
 
-type VoteItem = {
-  entryId: string;
-  points: number;
-};
-
-const ALLOWED_POINTS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 10, 12]);
-
-export async function submitVotes(playerId: string, votes: VoteItem[]) {
-  if (!playerId || votes.length === 0) {
-    throw new Error("Missing voting data.");
-  }
-  const player = await prisma.player.findUnique({
-    where: { id: playerId },
-    include: {
-      room: true,
-      votes: { select: { id: true } }
-    }
-  });
+export async function submitVotes(roomCode: string, votes: VoteInput[]) {
+  const code = normalizeRoomCode(roomCode);
+  const player = await getVerifiedPlayer(code);
 
   if (!player) {
-    throw new Error("Player not found.");
+    throw new Error("Player session not found. Please rejoin the room.");
   }
-  
-  if (player.room.status !== 'VOTING') {
+
+  if (player.room.status !== "VOTING") {
     throw new Error("Voting is not active.");
   }
 
-  if (player.votes.length > 0) {
+  const existingVotesCount = await prisma.vote.count({
+    where: { playerId: player.id },
+  });
+
+  if (existingVotesCount > 0) {
     throw new Error("You have already voted in this game!");
   }
 
-  if (votes.length !== ALLOWED_POINTS.size) {
-    throw new Error(`You must assign exactly ${ALLOWED_POINTS.size} votes.`);
-  }
+  const contestEntries = await prisma.entry.findMany({
+    where: { contestId: player.room.contestId },
+    select: { id: true },
+  });
+  const validEntryIds = new Set(contestEntries.map((e) => e.id));
 
-  const pointValues = votes.map(v => v.points);
-  const uniquePoints = new Set(pointValues);
-
-  const isValidSet = pointValues.every(p => ALLOWED_POINTS.has(p)) && 
-                     uniquePoints.size === ALLOWED_POINTS.size;
-
-  if (!isValidSet) {
-    throw new Error("Invalid points distribution. Use standard Eurovision scale (1-8, 10, 12).");
-  }
-
-  const entryIds = new Set(votes.map(v => v.entryId));
-  if (entryIds.size !== votes.length) {
-    throw new Error("You cannot vote for the same song multiple times.");
+  const validation = validateVotesPayload(votes, validEntryIds);
+  if (!validation.ok) {
+    throw new Error(validation.error);
   }
 
   try {
     await prisma.vote.createMany({
       data: votes.map((v) => ({
-        playerId: playerId,
+        playerId: player.id,
         entryId: v.entryId,
         points: v.points,
       })),
@@ -66,28 +49,37 @@ export async function submitVotes(playerId: string, votes: VoteItem[]) {
     throw new Error("Failed to save votes.");
   }
 
-  await pusherServer.trigger(
-    `room-${player.roomCode}`,
-    'vote-cast',
-    {
-      playerId: player.id,
-      playerName: player.name 
-    }
-  );
+  await pusherServer.trigger(`room-${code}`, "vote-cast", {
+    playerId: player.id,
+    playerName: player.name,
+  });
 
   return { success: true };
 }
 
-export async function withdrawVotes(playerId: string, roomCode: string) {
-  await prisma.vote.deleteMany({
+export async function withdrawVotes(roomCode: string) {
+  const code = normalizeRoomCode(roomCode);
+  const player = await getVerifiedPlayer(code);
+
+  if (!player) {
+    throw new Error("Player session not found.");
+  }
+
+  if (player.room.status !== "VOTING") {
+    throw new Error("Voting has already ended.");
+  }
+
+  const deleted = await prisma.vote.deleteMany({
     where: {
-      playerId: playerId,
+      playerId: player.id,
     },
   });
 
-  await pusherServer.trigger(`room-${roomCode}`, "vote-withdrawn", {
-    playerId,
-  });
+  if (deleted.count > 0) {
+    await pusherServer.trigger(`room-${code}`, "vote-withdrawn", {
+      playerId: player.id,
+    });
+  }
 
   return { success: true };
 }
