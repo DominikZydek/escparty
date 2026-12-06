@@ -16,7 +16,9 @@ import { GameStatus } from "@prisma/client";
 const JOINABLE_STATUSES: GameStatus[] = ["LOBBY", "RUNNING_ORDER", "WATCHING"];
 
 export async function getAvatars() {
-  return await prisma.avatar.findMany();
+  return await prisma.avatar.findMany({
+    orderBy: { name: "asc" },
+  });
 }
 
 export async function reconnectPlayer(roomCode: string) {

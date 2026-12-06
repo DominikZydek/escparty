@@ -9,7 +9,8 @@
     "lint": "eslint",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "postinstall": "prisma generate",
-    "fetch-images": "tsx prisma/fetch-images.ts"
+    "fetch-images": "tsx prisma/fetch-images.ts",
+    "sync-avatars": "tsx prisma/sync-avatars.ts"
   },
   "dependencies": {
     "@hello-pangea/dnd": "^18.0.1",
