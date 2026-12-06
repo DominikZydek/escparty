@@ -14,6 +14,24 @@ import {
 } from "remotion";
 
 import { getFlagColors } from "@/lib/countries";
+import { isYouTubeLetterboxedFrame } from "@/lib/youtube";
+
+const getImgStyleProps = (
+  imgUrl: string,
+  baseScale: number,
+  baseObjectPosition: "top center" | "center",
+) => {
+  if (isYouTubeLetterboxedFrame(imgUrl)) {
+    return {
+      transform: `scale(${baseScale * 1.35})`,
+      objectPosition: "center" as const,
+    };
+  }
+  return {
+    transform: `scale(${baseScale})`,
+    objectPosition: baseObjectPosition,
+  };
+};
 
 const FullscreenImage: React.FC<{
   src: string;
@@ -25,6 +43,9 @@ const FullscreenImage: React.FC<{
   const { durationInFrames } = useVideoConfig();
 
   const scale = interpolate(frame, [0, durationInFrames], [1, 1.05]);
+  const mainStyle = getImgStyleProps(src, scale, "top center");
+  const side1Style = getImgStyleProps(sideImg1, scale, "center");
+  const side2Style = getImgStyleProps(sideImg2, scale, "center");
 
   return (
     <AbsoluteFill style={{ overflow: "hidden" }}>
@@ -38,7 +59,7 @@ const FullscreenImage: React.FC<{
                 height: "100%",
                 objectFit: "cover",
                 filter: "brightness(0.35) grayscale(30%)",
-                transform: `scale(${scale})`,
+                ...side1Style,
               }}
             />
           </AbsoluteFill>
@@ -53,7 +74,7 @@ const FullscreenImage: React.FC<{
                 height: "100%",
                 objectFit: "cover",
                 filter: "brightness(0.35) grayscale(30%)",
-                transform: `scale(${scale})`,
+                ...side2Style,
               }}
             />
           </AbsoluteFill>
@@ -72,8 +93,7 @@ const FullscreenImage: React.FC<{
                 width: "100%",
                 height: "100%",
                 objectFit: "cover",
-                objectPosition: "top center",
-                transform: `scale(${scale})`,
+                ...mainStyle,
               }}
             />
           </AbsoluteFill>
@@ -86,8 +106,7 @@ const FullscreenImage: React.FC<{
               width: "100%",
               height: "100%",
               objectFit: "cover",
-              objectPosition: "top center",
-              transform: `scale(${scale})`,
+              ...mainStyle,
             }}
           />
         </AbsoluteFill>
@@ -101,6 +120,7 @@ export interface PostcardProps {
   songTitle: string;
   country: string;
   images: string[];
+  preloadedOrientations?: Record<string, boolean>;
 }
 
 export const EurovisionPostcard: React.FC<PostcardProps> = ({
@@ -108,14 +128,23 @@ export const EurovisionPostcard: React.FC<PostcardProps> = ({
   songTitle,
   country,
   images,
+  preloadedOrientations,
 }) => {
   const { fps, durationInFrames } = useVideoConfig();
   const frame = useCurrentFrame();
 
-  const [handle] = useState(() => delayRender("Pobieranie i mierzenie zdjęć"));
+  const [handle] = useState(() =>
+    preloadedOrientations === undefined
+      ? delayRender("Pobieranie i mierzenie zdjęć")
+      : null,
+  );
   const [orientations, setOrientations] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
+    if (preloadedOrientations !== undefined || handle === null) {
+      return;
+    }
+
     if (!images || images.length === 0) {
       continueRender(handle);
       return;
@@ -142,7 +171,9 @@ export const EurovisionPostcard: React.FC<PostcardProps> = ({
     };
 
     preloadImages();
-  }, [images, handle]);
+  }, [images, handle, preloadedOrientations]);
+
+  const effectiveOrientations = preloadedOrientations ?? orientations;
 
   const [flagColor1, flagColor2] = getFlagColors(country);
 
@@ -233,7 +264,7 @@ export const EurovisionPostcard: React.FC<PostcardProps> = ({
       style={{ backgroundColor: colors.purple, overflow: "hidden" }}
     >
       <AbsoluteFill style={{ opacity: 0.01, pointerEvents: "none" }}>
-        {images?.map((src, i) => (
+        {Array.from(new Set(images ?? [])).map((src, i) => (
           <Img
             key={`cache-${i}`}
             src={src}
@@ -266,7 +297,7 @@ export const EurovisionPostcard: React.FC<PostcardProps> = ({
           <Sequence key={index} from={startFrame} durationInFrames={duration}>
             <FullscreenImage
               src={src}
-              isVertical={orientations[src] || false}
+              isVertical={effectiveOrientations[src] || false}
               sideImg1={sideImg1}
               sideImg2={sideImg2}
             />

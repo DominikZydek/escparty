@@ -2,6 +2,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   extractYouTubeId,
+  getYouTubeFallbackFrames,
+  getYouTubeHqFallbackUrl,
+  isYouTubeLetterboxedFrame,
   toYouTubeEmbedUrl,
   toYouTubeWatchUrl,
 } from "../lib/youtube.ts";
@@ -67,5 +70,68 @@ describe("youtube URL parser", () => {
       "https://www.youtube.com/watch?v=xfn6ssOf_zU",
     );
     assert.equal(toYouTubeEmbedUrl("https://example.com/video"), null);
+  });
+
+  it("generates YouTube fallback frames and hqdefault fallback URL", () => {
+    assert.deepEqual(
+      getYouTubeFallbackFrames("https://www.youtube.com/embed/xfn6ssOf_zU"),
+      [
+        "https://i.ytimg.com/vi/xfn6ssOf_zU/maxresdefault.jpg",
+        "https://i.ytimg.com/vi/xfn6ssOf_zU/hq1.jpg",
+        "https://i.ytimg.com/vi/xfn6ssOf_zU/hq2.jpg",
+        "https://i.ytimg.com/vi/xfn6ssOf_zU/hq3.jpg",
+      ],
+    );
+    assert.deepEqual(getYouTubeFallbackFrames("https://example.com/bad"), []);
+    assert.deepEqual(getYouTubeFallbackFrames(null), []);
+
+    assert.equal(
+      getYouTubeHqFallbackUrl(
+        "https://i.ytimg.com/vi/xfn6ssOf_zU/maxresdefault.jpg",
+      ),
+      "https://i.ytimg.com/vi/xfn6ssOf_zU/hqdefault.jpg",
+    );
+    assert.equal(
+      getYouTubeHqFallbackUrl("https://i.ytimg.com/vi/xfn6ssOf_zU/hq1.jpg"),
+      null,
+    );
+    assert.equal(
+      getYouTubeHqFallbackUrl("https://lastfm.freetls.fastly.net/i/u/ar0/abc.jpg"),
+      null,
+    );
+  });
+
+  it("identifies 4:3 letterboxed YouTube frames vs 16:9 or Last.fm images", () => {
+    assert.equal(
+      isYouTubeLetterboxedFrame("https://i.ytimg.com/vi/xfn6ssOf_zU/hqdefault.jpg"),
+      true,
+    );
+    assert.equal(
+      isYouTubeLetterboxedFrame("https://i.ytimg.com/vi/xfn6ssOf_zU/hq1.jpg"),
+      true,
+    );
+    assert.equal(
+      isYouTubeLetterboxedFrame("https://i.ytimg.com/vi/xfn6ssOf_zU/hq2.jpg"),
+      true,
+    );
+    assert.equal(
+      isYouTubeLetterboxedFrame("https://i.ytimg.com/vi/xfn6ssOf_zU/hq3.jpg"),
+      true,
+    );
+
+    assert.equal(
+      isYouTubeLetterboxedFrame(
+        "https://i.ytimg.com/vi/xfn6ssOf_zU/maxresdefault.jpg",
+      ),
+      false,
+    );
+    assert.equal(
+      isYouTubeLetterboxedFrame(
+        "https://lastfm.freetls.fastly.net/i/u/ar0/abc.jpg",
+      ),
+      false,
+    );
+    assert.equal(isYouTubeLetterboxedFrame("/fallback-postcard.png"), false);
+    assert.equal(isYouTubeLetterboxedFrame(null), false);
   });
 });

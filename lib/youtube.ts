@@ -69,3 +69,34 @@ export function toYouTubeWatchUrl(url: string | null | undefined): string | null
   const id = extractYouTubeId(url);
   return id ? `https://www.youtube.com/watch?v=${id}` : null;
 }
+
+export function getYouTubeFallbackFrames(
+  url: string | null | undefined,
+): string[] {
+  const id = extractYouTubeId(url);
+  if (!id) return [];
+  return [
+    `https://i.ytimg.com/vi/${id}/maxresdefault.jpg`,
+    `https://i.ytimg.com/vi/${id}/hq1.jpg`,
+    `https://i.ytimg.com/vi/${id}/hq2.jpg`,
+    `https://i.ytimg.com/vi/${id}/hq3.jpg`,
+  ];
+}
+
+const MAXRES_URL_REGEX =
+  /^https?:\/\/i\.ytimg\.com\/vi\/([A-Za-z0-9_-]{11})\/maxresdefault\.jpg(?:\?.*)?$/i;
+
+export function getYouTubeHqFallbackUrl(url: string): string | null {
+  const match = url.match(MAXRES_URL_REGEX);
+  return match ? `https://i.ytimg.com/vi/${match[1]}/hqdefault.jpg` : null;
+}
+
+const LETTERBOXED_FRAME_REGEX =
+  /^https?:\/\/i\.ytimg\.com\/vi\/[A-Za-z0-9_-]{11}\/(?:hqdefault|hq1|hq2|hq3|1|2|3)\.jpg(?:\?.*)?$/i;
+
+export function isYouTubeLetterboxedFrame(
+  url: string | null | undefined,
+): boolean {
+  if (!url) return false;
+  return LETTERBOXED_FRAME_REGEX.test(url);
+}

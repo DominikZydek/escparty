@@ -8,6 +8,7 @@ import {
   spring,
 } from "remotion";
 import { getFlagColors } from "@/lib/countries";
+import { isYouTubeLetterboxedFrame } from "@/lib/youtube";
 
 export const VoteScreen: React.FC<{ country: string; image: string }> = ({
   country,
@@ -31,6 +32,7 @@ export const VoteScreen: React.FC<{ country: string; image: string }> = ({
   const scale = interpolate(frame, [0, durationInFrames], [1, 1.1], {
     extrapolateRight: "clamp",
   });
+  const isLetterboxed = isYouTubeLetterboxedFrame(image);
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#010a40", overflow: "hidden" }}>
@@ -41,7 +43,8 @@ export const VoteScreen: React.FC<{ country: string; image: string }> = ({
             width: "100%",
             height: "100%",
             objectFit: "cover",
-            transform: `scale(${scale})`,
+            objectPosition: isLetterboxed ? "center" : undefined,
+            transform: `scale(${isLetterboxed ? scale * 1.35 : scale})`,
             filter: "brightness(0.3) grayscale(20%)",
           }}
         />
