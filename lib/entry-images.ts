@@ -31,3 +31,49 @@ export function resolveEntryImages(entry: {
 
   return [FALLBACK_POSTCARD];
 }
+
+export type EntryImageSource = "pending" | "lastfm" | "youtube" | "missing";
+
+const YOUTUBE_FRAME_URL_REGEX =
+  /^https?:\/\/i\.ytimg\.com\/vi\/[A-Za-z0-9_-]{11}\//i;
+
+export function isYouTubeFrameUrl(url: string): boolean {
+  return YOUTUBE_FRAME_URL_REGEX.test(url);
+}
+
+export function getEntryImageStatus(entry: {
+  imagesFetched?: boolean;
+  imageUrls?: string[] | null;
+}): { source: EntryImageSource; uniqueCount: number } {
+  const realUrls = Array.isArray(entry.imageUrls)
+    ? entry.imageUrls.filter(
+        (url): url is string =>
+          typeof url === "string" &&
+          url.trim().length > 0 &&
+          !url.includes("fallback-postcard.png"),
+      )
+    : [];
+
+  const uniqueUrls = Array.from(new Set(realUrls));
+
+  if (uniqueUrls.length > 0) {
+    const allYouTube = uniqueUrls.every((url) => isYouTubeFrameUrl(url));
+    return {
+      source: allYouTube ? "youtube" : "lastfm",
+      uniqueCount: uniqueUrls.length,
+    };
+  }
+
+  return {
+    source: entry.imagesFetched ? "missing" : "pending",
+    uniqueCount: 0,
+  };
+}
+
+export function needsImageSync(entry: {
+  imagesFetched?: boolean;
+  imageUrls?: string[] | null;
+}): boolean {
+  const { source } = getEntryImageStatus(entry);
+  return source === "pending" || source === "missing";
+}

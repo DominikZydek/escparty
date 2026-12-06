@@ -2,11 +2,14 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   FALLBACK_POSTCARD,
+  getEntryImageStatus,
   hasRealEntryImages,
+  isYouTubeFrameUrl,
+  needsImageSync,
   resolveEntryImages,
 } from "../lib/entry-images.ts";
 
-describe("entry-images resolver", () => {
+describe("entry-images resolver & status classification", () => {
   it("keeps real Last.fm URLs completely untouched", () => {
     const lastFmUrls = [
       "https://lastfm.freetls.fastly.net/i/u/ar0/1.jpg",
@@ -87,5 +90,84 @@ describe("entry-images resolver", () => {
       }),
       [FALLBACK_POSTCARD],
     );
+  });
+
+  it("identifies YouTube frame URLs accurately", () => {
+    assert.equal(
+      isYouTubeFrameUrl("https://i.ytimg.com/vi/xfn6ssOf_zU/maxresdefault.jpg"),
+      true,
+    );
+    assert.equal(
+      isYouTubeFrameUrl("https://i.ytimg.com/vi/xfn6ssOf_zU/hq2.jpg"),
+      true,
+    );
+    assert.equal(
+      isYouTubeFrameUrl("https://lastfm.freetls.fastly.net/i/u/ar0/1.jpg"),
+      false,
+    );
+    assert.equal(isYouTubeFrameUrl("/fallback-postcard.png"), false);
+  });
+
+  it("classifies all 4 image states, deduplicates uniqueCount, and computes needsImageSync", () => {
+    // 1. pending (never fetched yet)
+    const pendingEntry = { imagesFetched: false, imageUrls: [] };
+    assert.deepEqual(getEntryImageStatus(pendingEntry), {
+      source: "pending",
+      uniqueCount: 0,
+    });
+    assert.equal(needsImageSync(pendingEntry), true);
+
+    // 2. missing (Last.fm tried, returned fallback only)
+    const missingEntry = {
+      imagesFetched: true,
+      imageUrls: Array(15).fill("/fallback-postcard.png"),
+    };
+    assert.deepEqual(getEntryImageStatus(missingEntry), {
+      source: "missing",
+      uniqueCount: 0,
+    });
+    assert.equal(needsImageSync(missingEntry), true);
+
+    // 3. lastfm (deduplicates repeated URLs)
+    const lastFmEntry = {
+      imagesFetched: true,
+      imageUrls: [
+        "https://lastfm.freetls.fastly.net/i/u/ar0/1.jpg",
+        "https://lastfm.freetls.fastly.net/i/u/ar0/2.jpg",
+        "https://lastfm.freetls.fastly.net/i/u/ar0/1.jpg",
+      ],
+    };
+    assert.deepEqual(getEntryImageStatus(lastFmEntry), {
+      source: "lastfm",
+      uniqueCount: 2,
+    });
+    assert.equal(needsImageSync(lastFmEntry), false);
+
+    // 4. seeded official entry (imagesFetched: false, but populated with Last.fm URLs by fetch-images.ts)
+    const officialSeededEntry = {
+      imagesFetched: false,
+      imageUrls: ["https://lastfm.freetls.fastly.net/i/u/ar0/1.jpg"],
+    };
+    assert.deepEqual(getEntryImageStatus(officialSeededEntry), {
+      source: "lastfm",
+      uniqueCount: 1,
+    });
+    assert.equal(needsImageSync(officialSeededEntry), false);
+
+    // 5. youtube (explicitly filled with YT frames)
+    const ytEntry = {
+      imagesFetched: true,
+      imageUrls: [
+        "https://i.ytimg.com/vi/xfn6ssOf_zU/maxresdefault.jpg",
+        "https://i.ytimg.com/vi/xfn6ssOf_zU/hq1.jpg",
+        "https://i.ytimg.com/vi/xfn6ssOf_zU/hq2.jpg",
+        "https://i.ytimg.com/vi/xfn6ssOf_zU/hq3.jpg",
+      ],
+    };
+    assert.deepEqual(getEntryImageStatus(ytEntry), {
+      source: "youtube",
+      uniqueCount: 4,
+    });
+    assert.equal(needsImageSync(ytEntry), false);
   });
 });

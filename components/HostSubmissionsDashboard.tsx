@@ -19,10 +19,13 @@ import {
   Music,
   Trash2,
   AlertTriangle,
+  Youtube,
 } from "lucide-react";
 import { Entry } from "@prisma/client";
 import { getCountryCode } from "@/lib/countries";
 import { MIN_SUBMISSIONS } from "@/lib/scoring";
+import { getEntryImageStatus, needsImageSync } from "@/lib/entry-images";
+import { getYouTubeFallbackFrames } from "@/lib/youtube";
 
 interface Props {
   roomCode: string;
@@ -60,6 +63,12 @@ export default function HostSubmissionsDashboard({
   const [submitLink, setSubmitLink] = useState("");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isFillingYt, setIsFillingYt] = useState(false);
+  const [syncProgress, setSyncProgress] = useState("");
+  const [syncNotice, setSyncNotice] = useState<{
+    tone: "success" | "warning" | "info";
+    text: string;
+  } | null>(null);
   const [isOpeningLobby, setIsOpeningLobby] = useState(false);
   const [extensionInstalled, setExtensionInstalled] = useState<boolean | null>(
     null,
@@ -125,7 +134,14 @@ export default function HostSubmissionsDashboard({
   };
 
   const handleOpenLobby = async () => {
-    if (isOpeningLobby || isSyncing || entries.length < MIN_SUBMISSIONS) return;
+    if (
+      isOpeningLobby ||
+      isSyncing ||
+      isFillingYt ||
+      entries.length < MIN_SUBMISSIONS
+    ) {
+      return;
+    }
     if (
       !confirm(
         "Are you sure? This will close submissions and open the room for players to join the party!",
@@ -252,26 +268,51 @@ export default function HostSubmissionsDashboard({
     return fillToTarget(uniqueImages, TARGET_COUNT);
   };
 
+  const syncableEntries = entries.filter((e) => needsImageSync(e));
+  const ytFillableEntries = syncableEntries.filter(
+    (e) => getYouTubeFallbackFrames(e.videoUrl).length > 0,
+  );
+
+  let lastfmCount = 0;
+  let youtubeCount = 0;
+  let missingCount = 0;
+  let pendingCount = 0;
+
+  for (const entry of entries) {
+    const { source } = getEntryImageStatus(entry);
+    if (source === "lastfm") lastfmCount++;
+    else if (source === "youtube") youtubeCount++;
+    else if (source === "missing") missingCount++;
+    else pendingCount++;
+  }
+
+  const syncCount = syncableEntries.length;
+  const ytFillCount = ytFillableEntries.length;
+
   const handleSyncImages = async () => {
-    if (isSyncing) return;
+    if (isSyncing || isFillingYt || syncableEntries.length === 0) return;
     if (extensionInstalled === false) {
       setError(
-        "escparty Chrome extension not detected. Install and enable the extension to sync postcard images.",
+        "escparty Chrome extension not detected. Install and enable the extension to sync Last.fm images, or use YT Frames as fallback.",
       );
       return;
     }
 
     setError("");
+    setSyncNotice(null);
     setIsSyncing(true);
     isSyncingRef.current = true;
 
-    try {
-      const pendingEntries = entries.filter(
-        (e) =>
-          !e.imagesFetched || e.imageUrls?.includes("/fallback-postcard.png"),
-      );
+    let fetchedLastFmCount = 0;
+    let stillMissingCount = 0;
 
-      for (const entry of pendingEntries) {
+    try {
+      for (let idx = 0; idx < syncableEntries.length; idx++) {
+        const entry = syncableEntries[idx];
+        setSyncProgress(
+          `Syncing Last.fm (${idx + 1}/${syncableEntries.length}): ${entry.country}...`,
+        );
+
         const finalImages = await processArtistImages(entry.artist);
         await updateEntryImages(roomCode, entry.id, finalImages);
         setEntries((prev) =>
@@ -282,20 +323,96 @@ export default function HostSubmissionsDashboard({
           ),
         );
 
+        const resultStatus = getEntryImageStatus({
+          imagesFetched: true,
+          imageUrls: finalImages,
+        });
+        if (resultStatus.source === "lastfm") {
+          fetchedLastFmCount++;
+        } else {
+          stillMissingCount++;
+        }
+
         await new Promise((res) => setTimeout(res, 1000));
+      }
+
+      if (stillMissingCount === 0) {
+        setSyncNotice({
+          tone: "success",
+          text: `Synced ${fetchedLastFmCount} ${fetchedLastFmCount === 1 ? "entry" : "entries"} with Last.fm photos. All entries are ready!`,
+        });
+      } else {
+        setSyncNotice({
+          tone: "warning",
+          text: `Fetched Last.fm photos for ${fetchedLastFmCount}/${syncableEntries.length} entries. ${stillMissingCount} still missing — retry Sync Missing or use YT Frames.`,
+        });
       }
     } catch (err) {
       console.error("Failed to sync images:", err);
       setError("Some postcard images failed to sync.");
     } finally {
+      setSyncProgress("");
       isSyncingRef.current = false;
       setIsSyncing(false);
     }
   };
 
-  const syncCount = entries.filter(
-    (e) => !e.imagesFetched || e.imageUrls?.includes("/fallback-postcard.png"),
-  ).length;
+  const handleFillYoutubeFrames = async () => {
+    if (isSyncing || isFillingYt || ytFillableEntries.length === 0) return;
+
+    const pendingInFill = ytFillableEntries.filter(
+      (e) => getEntryImageStatus(e).source === "pending",
+    ).length;
+
+    const countLabel = `${ytFillableEntries.length} missing ${ytFillableEntries.length === 1 ? "entry" : "entries"}`;
+    const confirmMsg =
+      pendingInFill > 0
+        ? `${pendingInFill} ${pendingInFill === 1 ? "entry hasn't" : "entries haven't"} been synced with Last.fm yet. Fill all ${countLabel} with YouTube video frames?`
+        : `Fill ${countLabel} with YouTube video frames?`;
+
+    if (!confirm(confirmMsg)) return;
+
+    setError("");
+    setSyncNotice(null);
+    setIsFillingYt(true);
+    isSyncingRef.current = true;
+
+    let filledCount = 0;
+
+    try {
+      for (let idx = 0; idx < ytFillableEntries.length; idx++) {
+        const entry = ytFillableEntries[idx];
+        const ytFrames = getYouTubeFallbackFrames(entry.videoUrl);
+        if (ytFrames.length === 0) continue;
+
+        setSyncProgress(
+          `Filling YT Frames (${idx + 1}/${ytFillableEntries.length}): ${entry.country}...`,
+        );
+
+        await updateEntryImages(roomCode, entry.id, ytFrames);
+        setEntries((prev) =>
+          prev.map((e) =>
+            e.id === entry.id
+              ? { ...e, imagesFetched: true, imageUrls: ytFrames }
+              : e,
+          ),
+        );
+        filledCount++;
+      }
+
+      setSyncNotice({
+        tone: "info",
+        text: `Filled ${filledCount} ${filledCount === 1 ? "entry" : "entries"} with YouTube video frames.`,
+      });
+    } catch (err) {
+      console.error("Failed to fill YouTube frames:", err);
+      setError("Failed to save YouTube video frames.");
+    } finally {
+      setSyncProgress("");
+      isSyncingRef.current = false;
+      setIsFillingYt(false);
+    }
+  };
 
   const hasEnoughEntries = entries.length >= MIN_SUBMISSIONS;
 
@@ -373,7 +490,7 @@ export default function HostSubmissionsDashboard({
         <div className="bg-black/80 border border-white/20 p-8 rounded-3xl backdrop-blur-md flex flex-col shadow-2xl relative overflow-hidden h-150 lg:h-auto">
           <div className="absolute inset-0 bg-linear-to-br from-pink-500/5 to-transparent pointer-events-none" />
 
-          <div className="flex justify-between items-center mb-6 border-b border-white/10 pb-4 relative z-10">
+          <div className="flex flex-wrap justify-between items-center gap-3 mb-4 border-b border-white/10 pb-4 relative z-10">
             <div>
               <h2 className="text-xl font-bold flex items-center gap-2">
                 Submissions ({entries.length})
@@ -385,26 +502,80 @@ export default function HostSubmissionsDashboard({
               )}
             </div>
 
-            <button
-              onClick={handleSyncImages}
-              disabled={isSyncing || syncCount === 0}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold uppercase tracking-wider transition-all ${
-                syncCount > 0
-                  ? "bg-pink-600 hover:bg-pink-500 text-white shadow-[0_0_15px_rgba(235,2,115,0.4)]"
-                  : "bg-white/5 text-white/30 cursor-not-allowed"
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={handleSyncImages}
+                disabled={isSyncing || isFillingYt || syncCount === 0}
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all ${
+                  syncCount > 0 && !isFillingYt
+                    ? "bg-pink-600 hover:bg-pink-500 text-white shadow-[0_0_15px_rgba(235,2,115,0.4)]"
+                    : "bg-white/5 text-white/30 cursor-not-allowed"
+                }`}
+              >
+                <RefreshCw
+                  size={15}
+                  className={isSyncing ? "animate-spin" : ""}
+                />
+                {isSyncing
+                  ? "Syncing..."
+                  : syncCount > 0
+                    ? `Sync Missing (${syncCount})`
+                    : "All Synced"}
+              </button>
+
+              {ytFillCount > 0 && (
+                <button
+                  onClick={handleFillYoutubeFrames}
+                  disabled={isSyncing || isFillingYt || ytFillCount === 0}
+                  title="Fallback: fill missing entries with YouTube video frames"
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold uppercase tracking-wider border transition-all ${
+                    !isSyncing && !isFillingYt
+                      ? "bg-red-600/20 hover:bg-red-600/40 text-red-300 border-red-500/40"
+                      : "bg-white/5 text-white/30 border-white/10 cursor-not-allowed"
+                  }`}
+                >
+                  <Youtube size={15} />
+                  {isFillingYt ? "Filling..." : `YT Frames (${ytFillCount})`}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {entries.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono mb-4 px-1 relative z-10">
+              <span className="text-pink-400">Last.fm: {lastfmCount}</span>
+              {youtubeCount > 0 && (
+                <span className="text-red-400">YT: {youtubeCount}</span>
+              )}
+              {missingCount > 0 && (
+                <span className="text-yellow-400">Missing: {missingCount}</span>
+              )}
+              {pendingCount > 0 && (
+                <span className="text-white/50">Pending: {pendingCount}</span>
+              )}
+            </div>
+          )}
+
+          {syncProgress && (
+            <div className="mb-4 px-4 py-2.5 rounded-xl bg-pink-950/40 border border-pink-500/30 text-pink-200 text-xs font-mono flex items-center gap-2 relative z-10">
+              <RefreshCw size={14} className="animate-spin shrink-0" />
+              <span className="truncate">{syncProgress}</span>
+            </div>
+          )}
+
+          {!syncProgress && syncNotice && (
+            <div
+              className={`mb-4 px-4 py-2.5 rounded-xl border text-xs font-semibold relative z-10 ${
+                syncNotice.tone === "success"
+                  ? "bg-emerald-950/50 border-emerald-500/40 text-emerald-200"
+                  : syncNotice.tone === "warning"
+                    ? "bg-yellow-950/50 border-yellow-500/40 text-yellow-200"
+                    : "bg-red-950/40 border-red-500/30 text-red-200"
               }`}
             >
-              <RefreshCw
-                size={16}
-                className={isSyncing ? "animate-spin" : ""}
-              />
-              {isSyncing
-                ? "Syncing..."
-                : syncCount > 0
-                  ? `Sync Missing (${syncCount})`
-                  : "All Synced"}
-            </button>
-          </div>
+              {syncNotice.text}
+            </div>
+          )}
 
           <div className="flex-1 overflow-y-auto pr-2 space-y-3 relative z-10 custom-scrollbar mb-6">
             {entries.length === 0 ? (
@@ -417,9 +588,7 @@ export default function HostSubmissionsDashboard({
               </div>
             ) : (
               entries.map((entry) => {
-                const hasRealImages =
-                  entry.imagesFetched &&
-                  !entry.imageUrls?.includes("/fallback-postcard.png");
+                const { source, uniqueCount } = getEntryImageStatus(entry);
 
                 return (
                   <div
@@ -454,25 +623,39 @@ export default function HostSubmissionsDashboard({
                       <div className="w-px h-6 bg-white/10"></div>
 
                       <div
-                        className="flex flex-col items-center justify-center"
+                        className="flex flex-col items-center justify-center min-w-16"
                         title={
-                          hasRealImages ? "Images Found" : "No Images Found"
+                          source === "lastfm"
+                            ? `Last.fm photos (${uniqueCount} unique)`
+                            : source === "youtube"
+                              ? `YouTube video frames (${uniqueCount})`
+                              : source === "missing"
+                                ? "Last.fm returned no images"
+                                : "Not synced yet"
                         }
                       >
                         <span className="text-[10px] text-white/40 font-mono uppercase mb-0.5">
                           Images
                         </span>
-                        {entry.imagesFetched ? (
-                          hasRealImages ? (
-                            <Check size={16} className="text-pink-500" />
-                          ) : (
-                            <AlertTriangle
-                              size={16}
-                              className="text-yellow-500"
-                            />
-                          )
-                        ) : (
-                          <ImageIcon size={16} className="text-white/30" />
+                        {source === "lastfm" && (
+                          <span className="flex items-center gap-1 text-[11px] font-bold text-pink-400">
+                            <Check size={13} /> Last.fm ({uniqueCount})
+                          </span>
+                        )}
+                        {source === "youtube" && (
+                          <span className="flex items-center gap-1 text-[11px] font-bold text-red-400">
+                            <Youtube size={13} /> YT ({uniqueCount})
+                          </span>
+                        )}
+                        {source === "missing" && (
+                          <span className="flex items-center gap-1 text-[11px] font-bold text-yellow-400">
+                            <AlertTriangle size={13} /> Missing
+                          </span>
+                        )}
+                        {source === "pending" && (
+                          <span className="flex items-center gap-1 text-[11px] font-bold text-white/40">
+                            <ImageIcon size={13} /> Pending
+                          </span>
                         )}
                       </div>
 
@@ -501,7 +684,9 @@ export default function HostSubmissionsDashboard({
             )}
             <Button
               onClick={handleOpenLobby}
-              disabled={isSyncing || isOpeningLobby || !hasEnoughEntries}
+              disabled={
+                isSyncing || isFillingYt || isOpeningLobby || !hasEnoughEntries
+              }
               className="w-full"
             >
               {isOpeningLobby
