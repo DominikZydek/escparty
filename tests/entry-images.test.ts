@@ -7,6 +7,7 @@ import {
   isYouTubeFrameUrl,
   needsImageSync,
   resolveEntryImages,
+  splitArtistNames,
 } from "../lib/entry-images.ts";
 
 describe("entry-images resolver & status classification", () => {
@@ -169,5 +170,46 @@ describe("entry-images resolver & status classification", () => {
       uniqueCount: 4,
     });
     assert.equal(needsImageSync(ytEntry), false);
+  });
+
+  it("splits collaboration artists without breaking artist names ending in X", () => {
+    assert.deepEqual(splitArtistNames("TEYA DORA X NIKOLIJA"), [
+      "TEYA DORA",
+      "NIKOLIJA",
+    ]);
+    assert.deepEqual(splitArtistNames("Annet X & Sara Rikas"), [
+      "Annet X",
+      "Sara Rikas",
+    ]);
+    assert.deepEqual(splitArtistNames("Annet X ft. Sara Rikas"), [
+      "Annet X",
+      "Sara Rikas",
+    ]);
+    assert.deepEqual(splitArtistNames("Annet X feat. Sara Rikas"), [
+      "Annet X",
+      "Sara Rikas",
+    ]);
+    assert.deepEqual(splitArtistNames("Annet X and Sara Rikas"), [
+      "Annet X",
+      "Sara Rikas",
+    ]);
+    assert.deepEqual(splitArtistNames("Annet X, Sara Rikas"), [
+      "Annet X",
+      "Sara Rikas",
+    ]);
+    assert.deepEqual(splitArtistNames("Annet X , Sara Rikas"), [
+      "Annet X",
+      "Sara Rikas",
+    ]);
+    assert.deepEqual(splitArtistNames("Lil Nas X & Billy Ray Cyrus"), [
+      "Lil Nas X",
+      "Billy Ray Cyrus",
+    ]);
+    assert.deepEqual(splitArtistNames("Annet X"), ["Annet X"]);
+    assert.deepEqual(splitArtistNames("Artist A x Artist B & Artist C"), [
+      "Artist A",
+      "Artist B",
+      "Artist C",
+    ]);
   });
 });

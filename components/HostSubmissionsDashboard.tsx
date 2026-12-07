@@ -24,7 +24,11 @@ import {
 import { Entry } from "@prisma/client";
 import { getCountryCode } from "@/lib/countries";
 import { MIN_SUBMISSIONS } from "@/lib/scoring";
-import { getEntryImageStatus, needsImageSync } from "@/lib/entry-images";
+import {
+  getEntryImageStatus,
+  needsImageSync,
+  splitArtistNames,
+} from "@/lib/entry-images";
 import { getYouTubeFallbackFrames } from "@/lib/youtube";
 
 interface Props {
@@ -240,25 +244,18 @@ export default function HostSubmissionsDashboard({
       return uniqueImages.slice(0, TARGET_COUNT);
     }
 
-    const splitRegex = /\s+(?:ft\.|feat\.|feat|&|x|and)\s+|,\s*/i;
+    const individualArtists = splitArtistNames(artist);
 
-    if (splitRegex.test(artist)) {
-      const individualArtists = artist
-        .split(splitRegex)
-        .map((a) => a.trim())
-        .filter(Boolean);
+    if (individualArtists.length > 1) {
+      const results = await Promise.all(
+        individualArtists.map((a) => fetchImagesFromExtension(a)),
+      );
+      const validResults = results.map((arr) =>
+        arr.filter((img) => !img.includes("fallback-postcard.png")),
+      );
+      const interleaved = interleaveArrays(validResults);
 
-      if (individualArtists.length > 1) {
-        const results = await Promise.all(
-          individualArtists.map((a) => fetchImagesFromExtension(a)),
-        );
-        const validResults = results.map((arr) =>
-          arr.filter((img) => !img.includes("fallback-postcard.png")),
-        );
-        const interleaved = interleaveArrays(validResults);
-
-        addUniqueImages(interleaved);
-      }
+      addUniqueImages(interleaved);
     }
 
     if (uniqueImages.length === 0) {

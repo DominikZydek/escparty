@@ -77,3 +77,13 @@ export function needsImageSync(entry: {
   const { source } = getEntryImageStatus(entry);
   return source === "pending" || source === "missing";
 }
+
+const ARTIST_SPLIT_REGEX =
+  /\s+(?:ft\.?|feat\.?|&|and|x(?!\s+(?:&|(?:ft\.?|feat\.?|and)\b)|\s*,))\s+|,\s*/i;
+
+export function splitArtistNames(artist: string): string[] {
+  return artist
+    .split(ARTIST_SPLIT_REGEX)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}

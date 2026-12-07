@@ -1,4 +1,5 @@
 import * as cheerio from "cheerio";
+import { splitArtistNames } from "@/lib/entry-images";
 
 async function fetchFromLastFm(artistQuery: string): Promise<string[]> {
   try {
@@ -69,13 +70,7 @@ export async function fetchArtistImages(artist: string): Promise<string[]> {
     return fillToTarget(images, TARGET_COUNT);
   }
 
-  const splitRegex = /\s+(?:ft\.|feat\.|feat|&|x|,|and)\s+/i;
-
-  if (splitRegex.test(artist)) {
-    const individualArtists = artist
-      .split(splitRegex)
-      .map((a) => a.trim())
-      .filter(Boolean);
+    const individualArtists = splitArtistNames(artist);
 
     if (individualArtists.length > 1) {
       const results = await Promise.all(
@@ -87,7 +82,6 @@ export async function fetchArtistImages(artist: string): Promise<string[]> {
         return fillToTarget(combinedImages, TARGET_COUNT);
       }
     }
-  }
 
   if (images.length === 0) {
     return Array(TARGET_COUNT).fill("/fallback-postcard.png");
