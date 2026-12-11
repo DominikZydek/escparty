@@ -7,6 +7,7 @@ import { saveRunningOrderAndStart } from "@/app/actions/room";
 import { useRouter } from "next/navigation";
 import { Shuffle, Sparkles } from "lucide-react";
 import clsx from "clsx";
+import WakeLock from "@/components/WakeLock";
 
 interface Entry {
   id: string;
@@ -63,6 +64,7 @@ export default function HostRunningOrderScreen({ roomCode, entries }: HostRunnin
 
   return (
     <div className="min-h-screen flex flex-col p-8 pb-32 bg-black text-white relative overflow-hidden">
+      <WakeLock />
       <div className="absolute inset-0 bg-linear-to-br from-pink-900/30 via-black to-purple-900/20 pointer-events-none" />
       
       <div className="max-w-7xl mx-auto w-full flex flex-col gap-10 flex-1 z-10">

@@ -31,6 +31,7 @@ import { toYouTubeEmbedUrl } from "@/lib/youtube";
 
 import { EmojiCanvas } from "./results/EmojiCanvas";
 import { ScoreboardGrid, CalculatedEntry } from "./results/ScoreboardGrid";
+import WakeLock from "@/components/WakeLock";
 
 type Entry = PrismaEntry & { songTitle?: string; title?: string };
 type VoteWithEntry = Vote & { entry: Entry };
@@ -330,6 +331,7 @@ export default function ResultsScreen({
 
     return (
       <div className="relative min-h-screen w-full flex items-center justify-center text-white overflow-hidden bg-black">
+        <WakeLock />
         {iframeSrc ? (
           <div className="absolute inset-0 z-0 pointer-events-none">
             <iframe
@@ -417,9 +419,16 @@ export default function ResultsScreen({
   const activeVoter =
     currentVoterIndex >= 0 ? sortedPlayers[currentVoterIndex] : null;
 
+  const isCurrentActivePlayer =
+    Boolean(currentPlayerId) &&
+    currentPlayerId === currentVoterId &&
+    !isFinishedRevealing &&
+    !showWinner;
+
   // SCOREBOARD
   return (
     <div className="h-screen w-full flex flex-col p-4 text-white overflow-hidden bg-black/40">
+      {(isHost || isCurrentActivePlayer) && <WakeLock />}
       <h1
         className="text-3xl lg:text-4xl font-bold text-center mb-4 shrink-0"
         style={{ textShadow: "0px 4px 10px rgba(0,0,0,0.5)" }}

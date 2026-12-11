@@ -15,6 +15,7 @@ import { GripVertical } from "lucide-react";
 import { acquireChannel } from "@/lib/pusher-client";
 import { useRoomSync } from "@/lib/useRoomSync";
 import { EUROVISION_POINTS_DESC } from "@/lib/scoring";
+import WakeLock from "@/components/WakeLock";
 
 interface SavedVote {
   entryId: string;
@@ -240,6 +241,7 @@ export default function VotingScreen({
 
   return (
     <div className="min-h-screen flex flex-col p-5 text-white max-w-2xl mx-auto pb-32">
+      <WakeLock />
       <div className="mb-8 text-center">
         <h1 className="text-3xl font-bold mb-2">Jury Vote</h1>
         <p className="text-white/60 text-sm">Drag &amp; drop to assign points!</p>

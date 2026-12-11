@@ -24,7 +24,11 @@ import { playTheme, stopTheme } from "@/lib/audio";
 import { getCountryCode } from "@/lib/countries";
 import { extractYouTubeId, toYouTubeWatchUrl } from "@/lib/youtube";
 import { FALLBACK_POSTCARD, resolveEntryImages } from "@/lib/entry-images";
-import { getCachedImage, preloadImages } from "@/lib/imagePreloader";
+import {
+  FLAG_PARADE_IMAGES_PER_COUNTRY,
+  getCachedImage,
+  preloadImages,
+} from "@/lib/imagePreloader";
 
 interface VideoPlayerProps {
   entry?: Entry;
@@ -99,7 +103,7 @@ const VideoPlayer = ({
     return entries.map((e) => ({
       country: e.country,
       countryCode: getCountryCode(e.country),
-      images: resolveEntryImages(e),
+      images: resolveEntryImages(e).slice(0, FLAG_PARADE_IMAGES_PER_COUNTRY),
     }));
   }, [isFlagParade, entries]);
 
@@ -185,28 +189,47 @@ const VideoPlayer = ({
     }
 
     let cancelled = false;
+    let rafId: number | null = null;
+    let pendingLoaded = 0;
+    let pendingTotal = requiredUrls.length;
     const controller = new AbortController();
     const total = requiredUrls.length;
+
+    const flushProgress = () => {
+      rafId = null;
+      if (cancelled) return;
+      const loadedSnapshot = pendingLoaded;
+      const totalSnapshot = pendingTotal;
+      setPreloadState((prev) => {
+        if (prev?.forKey === preloadKey && prev.ready) return prev;
+        return {
+          forKey: preloadKey,
+          ready: false,
+          loaded: loadedSnapshot,
+          total: totalSnapshot,
+          resolvedMap: prev?.forKey === preloadKey ? prev.resolvedMap : {},
+          orientations: prev?.forKey === preloadKey ? prev.orientations : {},
+        };
+      });
+    };
 
     preloadImages(requiredUrls, {
       concurrency: 6,
       signal: controller.signal,
       onProgress: (loaded, totalCount) => {
         if (cancelled) return;
-        setPreloadState((prev) => {
-          if (prev?.forKey === preloadKey && prev.ready) return prev;
-          return {
-            forKey: preloadKey,
-            ready: false,
-            loaded,
-            total: totalCount,
-            resolvedMap: prev?.forKey === preloadKey ? prev.resolvedMap : {},
-            orientations: prev?.forKey === preloadKey ? prev.orientations : {},
-          };
-        });
+        pendingLoaded = loaded;
+        pendingTotal = totalCount;
+        if (rafId === null) {
+          rafId = requestAnimationFrame(flushProgress);
+        }
       },
     }).then(({ resolvedMap, orientations }) => {
       if (cancelled) return;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       setResolvedByEntry((prev) => ({ ...prev, [activeKey]: resolvedMap }));
       setPreloadState((prev) => {
         if (prev?.forKey === preloadKey && prev.ready) {
@@ -225,6 +248,9 @@ const VideoPlayer = ({
 
     return () => {
       cancelled = true;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+      }
       controller.abort();
     };
   }, [needsPreload, cachedPreloadResult, preloadKey, activeKey, requiredUrls]);

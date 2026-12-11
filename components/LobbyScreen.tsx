@@ -10,6 +10,7 @@ import QRCode from "react-qr-code";
 import { X } from "lucide-react";
 import { acquireChannel } from "@/lib/pusher-client";
 import { useRoomSync } from "@/lib/useRoomSync";
+import WakeLock from "@/components/WakeLock";
 
 type PlayerWithAvatar = Player & { avatar: Avatar | null };
 
@@ -115,6 +116,7 @@ export default function LobbyScreen({
 
   return (
     <div className="min-h-screen flex flex-col p-6 text-white max-w-6xl mx-auto">
+      <WakeLock />
       <div className="flex flex-col md:flex-row justify-between items-center mb-16 gap-12 md:gap-16 bg-white/5 p-10 rounded-3xl border border-white/10 mt-10 shadow-[0_0_60px_-10px_rgba(255,255,255,0.1)] backdrop-blur-sm">
         <div className="text-center md:text-left flex-1">
           <h1 className="text-5xl font-extrabold drop-shadow-xl mb-4">Lobby</h1>

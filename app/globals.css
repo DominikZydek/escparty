@@ -16,11 +16,15 @@
 }
 
 @keyframes gradient-orbit {
-    0% { background-position: 0% 0%; }
-    25% { background-position: 100% 0%; }
-    50% { background-position: 100% 100%; }
-    75% { background-position: 0% 100%; }
-    100% { background-position: 0% 0%; }
+  0% {
+    transform: translate3d(-4%, -3%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.06);
+  }
+  100% {
+    transform: translate3d(-2%, 4%, 0) scale(1.02);
+  }
 }
 
 body {
@@ -29,38 +33,27 @@ body {
   min-height: 100vh;
   position: relative;
   background-color: var(--gradient-purple);
-  overflow-x: hidden; 
+  overflow-x: hidden;
 }
 
 body::before {
   content: "";
-  position: absolute;
-  top: 0; left: 0; right: 0; bottom: 0;
-  z-index: -2;
-  
-  background-image: 
-    radial-gradient(circle at 15% 50%, var(--gradient-pink), transparent 60%),
-    radial-gradient(circle at 85% 30%, var(--gradient-cyan), transparent 60%),
-    radial-gradient(circle at 50% 80%, var(--gradient-red), transparent 60%);
-  
-  background-size: 180% 180%;
-  animation: gradient-orbit 20s ease-in-out infinite alternate;
-  
-  filter: blur(120px);
-  opacity: 0.7;
+  position: fixed;
+  inset: -15%;
+  z-index: -1;
+  pointer-events: none;
+
+  background-image:
+    radial-gradient(circle at 18% 48%, rgba(235, 2, 115, 0.55) 0%, rgba(235, 2, 115, 0.18) 34%, transparent 68%),
+    radial-gradient(circle at 82% 28%, rgba(33, 217, 201, 0.48) 0%, rgba(33, 217, 201, 0.15) 34%, transparent 68%),
+    radial-gradient(circle at 50% 82%, rgba(242, 12, 89, 0.52) 0%, rgba(242, 12, 89, 0.16) 35%, transparent 70%);
 }
 
-body::after {
-  content: "";
-  position: absolute;
-  top: 0; left: 0; right: 0; bottom: 0;
-  z-index: -1;
-  
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='1'/%3E%3C/svg%3E");
-  
-  opacity: 0.05; 
-  pointer-events: none;
-  mix-blend-mode: overlay;
+@media (min-width: 769px) and (prefers-reduced-motion: no-preference) {
+  body::before {
+    will-change: transform;
+    animation: gradient-orbit 24s ease-in-out infinite alternate;
+  }
 }
 
 /* IFRAME OPTIM */

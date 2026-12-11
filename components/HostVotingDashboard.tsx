@@ -8,6 +8,7 @@ import { pauseBackgroundMusic, playBackgroundMusic } from "@/lib/audio";
 import { acquireChannel } from "@/lib/pusher-client";
 import { useRoomSync } from "@/lib/useRoomSync";
 import { toYouTubeEmbedUrl } from "@/lib/youtube";
+import WakeLock from "@/components/WakeLock";
 
 interface Entry {
   id: string;
@@ -140,6 +141,7 @@ export default function HostVotingDashboard({
 
   return (
     <div className="relative min-h-screen w-full flex items-center justify-center text-white overflow-hidden bg-black">
+      <WakeLock />
       {iframeSrc && currentEntry && (
         <div className="absolute inset-0 z-0 pointer-events-none">
           <iframe

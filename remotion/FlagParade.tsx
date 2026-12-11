@@ -57,10 +57,10 @@ const FullscreenImage: React.FC<{
                 width: "100%",
                 height: "100%",
                 objectFit: "cover",
-                filter: "brightness(0.35) grayscale(30%)",
                 ...side1Style,
               }}
             />
+            <AbsoluteFill style={{ backgroundColor: "rgba(0, 0, 0, 0.65)" }} />
           </AbsoluteFill>
           <AbsoluteFill
             style={{ left: "70%", width: "30%", overflow: "hidden" }}
@@ -71,10 +71,10 @@ const FullscreenImage: React.FC<{
                 width: "100%",
                 height: "100%",
                 objectFit: "cover",
-                filter: "brightness(0.35) grayscale(30%)",
                 ...side2Style,
               }}
             />
+            <AbsoluteFill style={{ backgroundColor: "rgba(0, 0, 0, 0.65)" }} />
           </AbsoluteFill>
           <AbsoluteFill
             style={{
@@ -112,6 +112,99 @@ const FullscreenImage: React.FC<{
   );
 };
 
+const CountryFlagRevealOverlay: React.FC<{
+  countryCode: string;
+  fadeStartFrame: number;
+  fadeEndFrame: number;
+}> = ({ countryCode, fadeStartFrame, fadeEndFrame }) => {
+  const frame = useCurrentFrame();
+  const { durationInFrames } = useVideoConfig();
+
+  if (frame < fadeStartFrame) {
+    return null;
+  }
+
+  const fullFlagOpacity = interpolate(
+    frame,
+    [fadeStartFrame, fadeEndFrame],
+    [0, 1],
+    {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+    },
+  );
+
+  const fullFlagScale = interpolate(
+    frame,
+    [fadeStartFrame, Math.max(fadeStartFrame + 1, durationInFrames)],
+    [1.1, 1],
+    {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+    },
+  );
+
+  return (
+    <AbsoluteFill
+      style={{ backgroundColor: "#000", zIndex: 15, opacity: fullFlagOpacity }}
+    >
+      <div
+        className={`fi fi-${countryCode.toLowerCase()}`}
+        style={{
+          width: "100%",
+          height: "100%",
+          backgroundSize: "cover",
+          backgroundPosition: "center",
+          transform: `scale(${fullFlagScale})`,
+          margin: 0,
+        }}
+      />
+    </AbsoluteFill>
+  );
+};
+
+const CountryParadeTitleOverlay: React.FC<{
+  country: string;
+  color1: string;
+  color2: string;
+}> = ({ country, color1, color2 }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+
+  const textScale = spring({ frame, fps, config: { damping: 12, mass: 0.8 } });
+  const textOpacity = interpolate(frame, [0, 10], [0, 1], {
+    extrapolateRight: "clamp",
+  });
+
+  return (
+    <AbsoluteFill
+      style={{
+        justifyContent: "flex-end",
+        alignItems: "center",
+        paddingBottom: "100px",
+        zIndex: 10,
+      }}
+    >
+      <h1
+        style={{
+          fontFamily: "Impact, sans-serif",
+          fontSize: "180px",
+          color: color1,
+          textShadow: `15px 15px 0px ${color2}`,
+          margin: 0,
+          textTransform: "uppercase",
+          transform: `scale(${textScale})`,
+          opacity: textOpacity,
+          lineHeight: 1,
+          textAlign: "center",
+        }}
+      >
+        {country}
+      </h1>
+    </AbsoluteFill>
+  );
+};
+
 const CountryParadeScreen: React.FC<{
   country: string;
   countryCode: string;
@@ -119,7 +212,6 @@ const CountryParadeScreen: React.FC<{
   preloadedOrientations?: Record<string, boolean>;
 }> = ({ country, countryCode, images, preloadedOrientations }) => {
   const { fps, durationInFrames } = useVideoConfig();
-  const frame = useCurrentFrame();
 
   const [handle] = useState(() =>
     preloadedOrientations === undefined
@@ -170,41 +262,6 @@ const CountryParadeScreen: React.FC<{
     fadeStartFrame + Math.max(1, Math.floor(fps * 0.3)),
   );
 
-  const contentOpacity = interpolate(
-    frame,
-    [fadeStartFrame, fadeEndFrame],
-    [1, 0],
-    {
-      extrapolateLeft: "clamp",
-      extrapolateRight: "clamp",
-    },
-  );
-
-  const fullFlagOpacity = interpolate(
-    frame,
-    [fadeStartFrame, fadeEndFrame],
-    [0, 1],
-    {
-      extrapolateLeft: "clamp",
-      extrapolateRight: "clamp",
-    },
-  );
-
-  const fullFlagScale = interpolate(
-    frame,
-    [fadeStartFrame, Math.max(fadeStartFrame + 1, durationInFrames)],
-    [1.1, 1],
-    {
-      extrapolateLeft: "clamp",
-      extrapolateRight: "clamp",
-    },
-  );
-
-  const textScale = spring({ frame, fps, config: { damping: 12, mass: 0.8 } });
-  const textOpacity = interpolate(frame, [0, 10], [0, 1], {
-    extrapolateRight: "clamp",
-  });
-
   const len = images && images.length > 0 ? images.length : 1;
   const imageDuration = Math.max(1, Math.floor(durationInFrames / len));
   const getCircularIndex = (i: number, length: number) =>
@@ -214,39 +271,13 @@ const CountryParadeScreen: React.FC<{
 
   return (
     <AbsoluteFill>
-      <AbsoluteFill style={{ opacity: 0.01, pointerEvents: "none" }}>
-        {Array.from(new Set(images ?? [])).map((src, i) => (
-          <Img
-            key={`cache-${i}`}
-            src={src}
-            style={{ width: "100%", height: "100%" }}
-          />
-        ))}
-      </AbsoluteFill>
-
       {hasValidCountryCode && (
         <Audio
           src={staticFile(`sounds/country_announcements/${countryCode}.mp3`)}
         />
       )}
 
-      <AbsoluteFill
-        style={{ backgroundColor: "#000", zIndex: 1, opacity: fullFlagOpacity }}
-      >
-        <div
-          className={`fi fi-${countryCode.toLowerCase()}`}
-          style={{
-            width: "100%",
-            height: "100%",
-            backgroundSize: "cover",
-            backgroundPosition: "center",
-            transform: `scale(${fullFlagScale})`,
-            margin: 0,
-          }}
-        />
-      </AbsoluteFill>
-
-      <AbsoluteFill style={{ zIndex: 2, opacity: contentOpacity }}>
+      <AbsoluteFill style={{ zIndex: 2 }}>
         {Array.from({ length: len }).map((_, index) => {
           const src =
             images && images.length > 0
@@ -281,32 +312,18 @@ const CountryParadeScreen: React.FC<{
           );
         })}
 
-        <AbsoluteFill
-          style={{
-            justifyContent: "flex-end",
-            alignItems: "center",
-            paddingBottom: "100px",
-            zIndex: 10,
-          }}
-        >
-          <h1
-            style={{
-              fontFamily: "Impact, sans-serif",
-              fontSize: "180px",
-              color: color1,
-              textShadow: `15px 15px 0px ${color2}`,
-              margin: 0,
-              textTransform: "uppercase",
-              transform: `scale(${textScale})`,
-              opacity: textOpacity,
-              lineHeight: 1,
-              textAlign: "center",
-            }}
-          >
-            {country}
-          </h1>
-        </AbsoluteFill>
+        <CountryParadeTitleOverlay
+          country={country}
+          color1={color1}
+          color2={color2}
+        />
       </AbsoluteFill>
+
+      <CountryFlagRevealOverlay
+        countryCode={countryCode}
+        fadeStartFrame={fadeStartFrame}
+        fadeEndFrame={fadeEndFrame}
+      />
     </AbsoluteFill>
   );
 };
