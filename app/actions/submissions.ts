@@ -3,6 +3,10 @@
 import prisma from "@/lib/prisma";
 import { normalizeRoomCode, requireHost } from "@/lib/auth";
 import { extractYouTubeId, toYouTubeEmbedUrl } from "@/lib/youtube";
+import {
+  findMatchingItunesResult,
+  parseYouTubeMetadata,
+} from "@/lib/submission-parser";
 
 export async function parseSubmission(youtubeUrl: string) {
   try {
@@ -26,48 +30,29 @@ export async function parseSubmission(youtubeUrl: string) {
     }
 
     const ytData = await ytResponse.json();
-    const rawTitle: string = ytData.title || "";
-
-    let cleanTitle = rawTitle.split("|")[0];
-    cleanTitle = cleanTitle.replace(/\s*[\(\[【].*?[\)\]】]\s*/g, " ");
-    cleanTitle = cleanTitle.replace(
-      /official video|music video|lyric video|official audio|live|eurovision(?: \d{4})?/gi,
-      " ",
-    );
-    cleanTitle = cleanTitle.trim();
-
-    let guessedArtist = "";
-    let guessedSong = cleanTitle;
-
-    const dashMatch = cleanTitle.match(/\s+[-–—~]\s+/);
-
-    if (dashMatch && dashMatch.index !== undefined) {
-      const splitIndex = dashMatch.index;
-      guessedArtist = cleanTitle.substring(0, splitIndex).trim();
-      guessedSong = cleanTitle
-        .substring(splitIndex + dashMatch[0].length)
-        .trim();
-    } else if (cleanTitle.includes("-")) {
-      const parts = cleanTitle.split("-");
-      guessedArtist = parts[0].trim();
-      guessedSong = parts.slice(1).join("-").trim();
-    }
-
-    guessedSong = guessedSong.replace(/^["'„”]|["'„”]$/g, "").trim();
+    let { artist: guessedArtist, songTitle: guessedSong } =
+      parseYouTubeMetadata(ytData.title || "", ytData.author_name);
 
     let isItunesMatch = false;
     try {
-      const searchQuery = encodeURIComponent(`${guessedArtist} ${guessedSong}`);
-      const itunesUrl = `https://itunes.apple.com/search?term=${searchQuery}&entity=song&limit=1`;
+      const searchQuery = encodeURIComponent(
+        `${guessedArtist} ${guessedSong}`.trim(),
+      );
+      const itunesUrl = `https://itunes.apple.com/search?term=${searchQuery}&country=PL&entity=song&limit=5`;
       const itunesResponse = await fetch(itunesUrl, {
         signal: AbortSignal.timeout(5000),
       });
 
       if (itunesResponse.ok) {
         const itunesData = await itunesResponse.json();
-        if (itunesData.results && itunesData.results.length > 0) {
-          guessedArtist = itunesData.results[0].artistName;
-          guessedSong = itunesData.results[0].trackName;
+        const verified = findMatchingItunesResult(
+          guessedArtist,
+          guessedSong,
+          itunesData.results ?? [],
+        );
+        if (verified) {
+          guessedArtist = verified.artist;
+          guessedSong = verified.songTitle;
           isItunesMatch = true;
         }
       }
