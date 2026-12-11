@@ -10,10 +10,7 @@ import { pauseBackgroundMusic, playBackgroundMusic } from "@/lib/audio";
 import { acquireChannel } from "@/lib/pusher-client";
 import { useRoomSync } from "@/lib/useRoomSync";
 import { resolveEntryImages } from "@/lib/entry-images";
-import {
-  FLAG_PARADE_IMAGES_PER_COUNTRY,
-  preloadImages,
-} from "@/lib/imagePreloader";
+import { preloadImages } from "@/lib/imagePreloader";
 import WakeLock from "@/components/WakeLock";
 
 interface HostWatchingScreenProps {
@@ -61,50 +58,47 @@ export default function HostWatchingScreen({
     };
   }, []);
 
-  // Rolling lookahead window: preloads Flag Parade + next 2 full-res postcards without saturating RAM/bandwidth
+  // Silent background warm-up for Flag Parade & all entries
   useEffect(() => {
     if (!entries || entries.length === 0) return;
 
     const controller = new AbortController();
-    const lookaheadUrls: string[] = [];
+    const sortedForParade = [...entries].sort((a, b) =>
+      a.country.localeCompare(b.country),
+    );
+    const orderedEntries = entries[0]
+      ? [entries[0], ...sortedForParade.filter((e) => e.id !== entries[0].id)]
+      : sortedForParade;
 
-    if (currentEntryId === null || isFlagParadeActive) {
-      // Warm up Flag Parade visuals (4 per country) + full postcards for Songs #1 and #2
-      const sortedForParade = [...entries].sort((a, b) =>
-        a.country.localeCompare(b.country),
-      );
-      for (const entry of sortedForParade) {
-        lookaheadUrls.push(
-          ...resolveEntryImages(entry).slice(0, FLAG_PARADE_IMAGES_PER_COUNTRY),
-        );
-      }
-      if (entries[0]) {
-        lookaheadUrls.push(...resolveEntryImages(entries[0]));
-      }
-      if (entries[1]) {
-        lookaheadUrls.push(...resolveEntryImages(entries[1]));
-      }
-    } else if (currentEntryIndex >= 0) {
-      // While Song N plays (~3.5 min), warm up full postcards for Songs N+1 and N+2
-      if (entries[currentEntryIndex + 1]) {
-        lookaheadUrls.push(...resolveEntryImages(entries[currentEntryIndex + 1]));
-      }
-      if (entries[currentEntryIndex + 2]) {
-        lookaheadUrls.push(...resolveEntryImages(entries[currentEntryIndex + 2]));
-      }
-    }
-
-    if (lookaheadUrls.length === 0) return;
-
-    void preloadImages(lookaheadUrls, {
-      concurrency: 3,
-      signal: controller.signal,
-    });
+    const allUrls = orderedEntries.flatMap((e) => resolveEntryImages(e));
+    void preloadImages(allUrls, { concurrency: 3, signal: controller.signal });
 
     return () => {
       controller.abort();
     };
-  }, [currentEntryId, isFlagParadeActive, currentEntryIndex, entries]);
+  }, [entries]);
+
+  // Next-song lookahead while current song or Flag Parade plays
+  useEffect(() => {
+    if (!entries || entries.length === 0) return;
+
+    let targetEntry: Entry | undefined;
+    if (isFlagParadeActive) {
+      targetEntry = entries[0];
+    } else if (currentEntryIndex >= 0 && currentEntryIndex + 1 < entries.length) {
+      targetEntry = entries[currentEntryIndex + 1];
+    }
+
+    if (!targetEntry) return;
+
+    const urls = resolveEntryImages(targetEntry);
+    const controller = new AbortController();
+    void preloadImages(urls, { concurrency: 4, signal: controller.signal });
+
+    return () => {
+      controller.abort();
+    };
+  }, [isFlagParadeActive, currentEntryIndex, entries]);
 
   useEffect(() => {
     const { channel, release } = acquireChannel(`room-${roomCode}`);

@@ -43,9 +43,6 @@ describe("imagePreloader", () => {
 
       set src(value: string) {
         this._src = value;
-        if (!value) {
-          return;
-        }
         requestedUrls.push(value);
         activeRequests++;
         if (activeRequests > maxConcurrentRequests) {
@@ -90,7 +87,7 @@ describe("imagePreloader", () => {
       originalImage;
   });
 
-  it("deduplicates identical URLs, detects vertical vs horizontal orientations, and does not retain HTMLImageElement references", async () => {
+  it("deduplicates identical URLs and detects vertical vs horizontal orientations", async () => {
     behaviorByUrl["https://img.test/wide.jpg"] = {
       ok: true,
       width: 1600,
@@ -123,16 +120,14 @@ describe("imagePreloader", () => {
       [2, 2],
     ]);
 
-    // Subsequent call uses cache with zero new Image requests and no retained DOM element in cache
+    // Subsequent call uses cache with zero new Image requests
     const cachedResult = await preloadImages([
       "https://img.test/wide.jpg",
       "https://img.test/tall.jpg",
     ]);
     assert.equal(requestedUrls.length, 2);
     assert.equal(cachedResult.orientations["https://img.test/tall.jpg"], true);
-    const cachedEntry = getCachedImage("https://img.test/wide.jpg");
-    assert.ok(cachedEntry?.loaded);
-    assert.equal("img" in (cachedEntry ?? {}), false);
+    assert.ok(getCachedImage("https://img.test/wide.jpg")?.loaded);
   });
 
   it("falls back from YouTube maxresdefault.jpg to hqdefault.jpg on error", async () => {

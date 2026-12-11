@@ -5,6 +5,7 @@ export interface CachedImage {
   resolvedSrc: string;
   isVertical: boolean;
   loaded: boolean;
+  img: HTMLImageElement | null;
 }
 
 const imageCache = new Map<string, CachedImage>();
@@ -23,15 +24,15 @@ interface SingleLoadResult {
   ok: boolean;
   width: number;
   height: number;
+  img: HTMLImageElement | null;
 }
 
 function loadSingleElement(
   src: string,
   timeoutMs: number,
-  signal?: AbortSignal,
 ): Promise<SingleLoadResult> {
-  if (typeof Image === "undefined" || signal?.aborted) {
-    return Promise.resolve({ ok: false, width: 0, height: 0 });
+  if (typeof Image === "undefined") {
+    return Promise.resolve({ ok: false, width: 0, height: 0, img: null });
   }
 
   return new Promise((resolve) => {
@@ -40,47 +41,42 @@ function loadSingleElement(
 
     let settled = false;
 
-    const cleanup = (abortNetwork: boolean) => {
+    const cleanup = () => {
       clearTimeout(timer);
-      signal?.removeEventListener("abort", handleAbort);
       img.onload = null;
       img.onerror = null;
-      if (abortNetwork) {
-        try {
-          img.src = "";
-        } catch {
-          // Ignore errors when clearing image source
-        }
-      }
     };
 
-    const finish = (result: SingleLoadResult, abortNetwork = false) => {
+    const finish = (result: SingleLoadResult) => {
       if (settled) return;
       settled = true;
-      cleanup(abortNetwork);
+      cleanup();
       resolve(result);
     };
 
-    const handleAbort = () => {
-      finish({ ok: false, width: 0, height: 0 }, true);
-    };
-
-    signal?.addEventListener("abort", handleAbort, { once: true });
-
     const timer = setTimeout(() => {
-      finish({ ok: false, width: 0, height: 0 }, true);
+      finish({ ok: false, width: 0, height: 0, img: null });
     }, timeoutMs);
 
-    img.onload = () => {
+    img.onload = async () => {
+      try {
+        if (typeof img.decode === "function") {
+          await img.decode().catch(() => {});
+        }
+      } catch {
+        // Ignore decode errors; natural dimensions are still valid if onload fired.
+      }
+
       finish({
         ok: true,
         width: img.naturalWidth,
         height: img.naturalHeight,
+        img,
       });
     };
 
     img.onerror = () => {
-      finish({ ok: false, width: 0, height: 0 });
+      finish({ ok: false, width: 0, height: 0, img: null });
     };
 
     img.src = src;
@@ -94,20 +90,10 @@ function isYouTubePlaceholder(width: number, height: number): boolean {
 export function preloadImage(
   url: string,
   timeoutMs = 8000,
-  signal?: AbortSignal,
 ): Promise<CachedImage> {
   const cached = imageCache.get(url);
   if (cached) {
     return Promise.resolve(cached);
-  }
-
-  if (signal?.aborted) {
-    return Promise.resolve({
-      requestedSrc: url,
-      resolvedSrc: url,
-      isVertical: false,
-      loaded: false,
-    });
   }
 
   const existing = inFlight.get(url);
@@ -116,16 +102,7 @@ export function preloadImage(
   }
 
   const task = (async (): Promise<CachedImage> => {
-    const primary = await loadSingleElement(url, timeoutMs, signal);
-    if (signal?.aborted) {
-      return {
-        requestedSrc: url,
-        resolvedSrc: url,
-        isVertical: false,
-        loaded: false,
-      };
-    }
-
+    const primary = await loadSingleElement(url, timeoutMs);
     const hqFallback = getYouTubeHqFallbackUrl(url);
 
     let finalSrc = url;
@@ -136,19 +113,7 @@ export function preloadImage(
       (!primary.ok || isYouTubePlaceholder(primary.width, primary.height));
 
     if (shouldTryHqFallback && hqFallback) {
-      const fallbackResult = await loadSingleElement(
-        hqFallback,
-        timeoutMs,
-        signal,
-      );
-      if (signal?.aborted) {
-        return {
-          requestedSrc: url,
-          resolvedSrc: finalSrc,
-          isVertical: false,
-          loaded: false,
-        };
-      }
+      const fallbackResult = await loadSingleElement(hqFallback, timeoutMs);
       if (fallbackResult.ok) {
         finalSrc = hqFallback;
         finalResult = fallbackResult;
@@ -162,6 +127,7 @@ export function preloadImage(
       resolvedSrc: finalSrc,
       isVertical: finalResult.ok && finalResult.height > finalResult.width,
       loaded: finalResult.ok,
+      img: finalResult.ok ? finalResult.img : null,
     };
 
     imageCache.set(url, entry);
@@ -185,8 +151,6 @@ export interface PreloadImagesResult {
   resolvedMap: Record<string, string>;
   orientations: Record<string, boolean>;
 }
-
-export const FLAG_PARADE_IMAGES_PER_COUNTRY = 4;
 
 export async function preloadImages(
   urls: string[],
@@ -221,11 +185,12 @@ export async function preloadImages(
       if (idx >= total) return;
 
       const url = uniqueUrls[idx];
-      const entry = await preloadImage(url, timeoutMs, signal);
-      if (signal?.aborted) return;
+      const entry = await preloadImage(url, timeoutMs);
       recordResult(entry);
       completed++;
-      onProgress?.(completed, total);
+      if (!signal?.aborted) {
+        onProgress?.(completed, total);
+      }
     }
   };
 
